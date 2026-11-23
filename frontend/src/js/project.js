@@ -181,15 +181,27 @@ export function notifySaveIndicator(unsaved) {
 /**
  * @param {{ name, path, typ_file, content }} info
  * @param {(content: string) => void} setEditorContent
+ * @returns {Promise<boolean>} whether the project was actually switched
  */
 async function loadProject(info, setEditorContent) {
     // Write the previous project's pending autosave first: the editor still
     // holds its content and `flushSave` must capture the old `currentProject`.
     await flushPendingSave();
+    // Anchor the new project only now: the backend allows writes only inside
+    // the anchored root, so switching it before the flush above would make the
+    // pending save of the OLD project fail. `activate_project` re-validates
+    // the picker grant server-side; if it fails, keep the old project active
+    // (its save already succeeded) instead of showing the new content.
+    try {
+        await invoke('activate_project', { dirPath: info.path });
+    } catch (err) {
+        showToast('error', t('project.open_error', { error: err }));
+        return false;
+    }
     // Previous state was project-less: drop the scratch draft once its content has either moved into the
     // new project (createNewProject seeds it with the editor content) or been replaced by opening one,
-    // otherwise it would resurrect on the next project-less startup. Awaited right after flushPendingSave(),
-    // so the clear cannot race the flush already completed above.
+    // otherwise it would resurrect on the next project-less startup. Done only after a successful
+    // activation, so a failed switch keeps the draft for the next startup.
     if (!currentProject) {
         try {
             await invoke('save_file', { path: await draftFilePath(), content: '' });
@@ -212,6 +224,7 @@ async function loadProject(info, setEditorContent) {
     notifyChange();
     unsavedBtnUpdate();
     openProjectBtnUpdate();
+    return true;
 }
 
 // ## Public API ####################################################
@@ -242,11 +255,13 @@ export async function createNewProject(setEditorContent, content = '') {
 
     try {
         const projectPath = await invoke('create_project', { name, basePath, content });
-        await loadProject(
+        const switched = await loadProject(
             { name, path: projectPath, typ_file: 'main.typ', content: content },
             setEditorContent,
         );
-        showToast('success', t('project.created', { name }));
+        // loadProject already reported the activation error and kept the old
+        // project active: do not claim the new one was created/opened.
+        if (switched) showToast('success', t('project.created', { name }));
     } catch (err) {
         showToast('error', t('project.create_error', { error: err }));
     }
@@ -262,8 +277,8 @@ export async function openProject(setEditorContent) {
 
     try {
         const info = await invoke('open_project', { dirPath });
-        await loadProject(info, setEditorContent);
-        showToast('success', t('project.opened', { name: info.name }));
+        const switched = await loadProject(info, setEditorContent);
+        if (switched) showToast('success', t('project.opened', { name: info.name }));
     } catch (err) {
         showToast('error', t('project.open_error', { error: err }));
     }
@@ -272,7 +287,7 @@ export async function openProject(setEditorContent) {
 export async function openProjectFromPath(dirPath, setEditorContent) {
     try {
         const info = await invoke('open_project', { dirPath });
-        await loadProject(info, setEditorContent);
+        if (!(await loadProject(info, setEditorContent))) return false;
         showToast('success', t('project.opened', { name: info.name }));
         return true;
     } catch (err) {

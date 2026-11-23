@@ -96,7 +96,7 @@ pub fn add_history_entry(
     path: String,
 ) -> Result<bool, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    let inserted = history_db::add_entry(&conn, &name, &path).map_err(|e| e.to_string())?;
+    let inserted = history_db::add_entry(&conn, &name, &path, false).map_err(|e| e.to_string())?;
     Ok(inserted)
 }
 

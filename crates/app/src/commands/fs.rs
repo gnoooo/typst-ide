@@ -9,11 +9,11 @@ use serde::Serialize;
 use tauri::Manager;
 use typst_ide_core::database::history_db;
 
-/// Paths the user picked through a native dialog. Project creation/opening
-/// and template asset copies are only allowed inside these paths (or, on
-/// the host, inside `$HOME`). This keeps a compromised frontend from
-/// reading or creating folders the user never chose, on top of the Flatpak
-/// sandbox itself.
+/// Paths the user picked through a native dialog (plus the history entries
+/// re-granted at startup). Project creation/opening and template asset copies
+/// are only allowed inside these paths. This keeps a compromised frontend
+/// from reading or creating folders the user never chose, on top of the
+/// Flatpak sandbox itself.
 static GRANTED_PATHS: OnceLock<Mutex<HashSet<std::path::PathBuf>>> = OnceLock::new();
 
 fn granted_paths() -> Option<std::sync::MutexGuard<'static, HashSet<std::path::PathBuf>>> {
@@ -32,8 +32,22 @@ pub(crate) fn register_granted_path(path: &std::path::Path) {
     }
 }
 
+/// Whether `path` contains a `..` component. Such a path is never trusted:
+/// the lexical prefix checks used by the sandbox do not model what the OS
+/// resolves, so `..` must be rejected before any other validation.
+fn has_parent_dir(path: &std::path::Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
 /// Whether `path` was user-picked (or lives inside a user-picked folder).
 pub(crate) fn is_granted(path: &std::path::Path) -> bool {
+    // `..` must never be accepted, even when the lexical result happens to
+    // stay inside a granted folder: callers use this as a trust check and the
+    // raw fallback below would otherwise compare an unresolved path.
+    if has_parent_dir(path) {
+        return false;
+    }
     let Some(paths) = granted_paths() else {
         return false;
     };
@@ -43,34 +57,38 @@ pub(crate) fn is_granted(path: &std::path::Path) -> bool {
         .any(|granted| canonical == *granted || canonical.starts_with(granted))
 }
 
+/// Whether `dir` is a document-portal mount reachable from inside the
+/// sandbox. The path is canonicalized first: a textual prefix check would
+/// accept `/run/user/../etc` (and any folder whose name merely starts with
+/// `/run/user/`) without the portal ever granting it.
+fn is_sandbox_mount(dir: &std::path::Path) -> bool {
+    std::fs::canonicalize(dir)
+        .map(|canonical| canonical.starts_with("/run/user/"))
+        .unwrap_or(false)
+}
+
 /// Confirms that a project directory chosen by the frontend is one the user
-/// actually picked. Under the Flatpak sandbox only document-portal mounts
-/// (under `/run/user/`) are reachable anyway, so they are accepted too; on
-/// the host, paths inside `$HOME` are accepted so that the "recent projects"
-/// history keeps working after a restart. Everything else must go through
-/// the folder picker.
+/// actually picked (or a stored history entry re-granted at startup). Under
+/// the Flatpak sandbox only document-portal mounts (canonical paths under
+/// `/run/user/`) are reachable anyway, so they are accepted too. Everything
+/// else must go through the folder picker: there is deliberately no `$HOME`
+/// fallback, a compromised frontend must not be able to open any folder the
+/// user never chose.
 pub(crate) fn ensure_project_dir_allowed<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+    _app: &tauri::AppHandle<R>,
     dir: &std::path::Path,
 ) -> Result<(), String> {
     if is_granted(dir) {
         return Ok(());
     }
     if portal::is_sandboxed() {
-        if dir.starts_with("/run/user/") {
+        if is_sandbox_mount(dir) {
             return Ok(());
         }
         return Err(format!(
             "Dossier non autorisé : {}. Sélectionnez-le avec le sélecteur de dossiers.",
             dir.display()
         ));
-    }
-    if let Ok(home) = app.path().home_dir() {
-        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let home_canonical = std::fs::canonicalize(&home).unwrap_or(home);
-        if canonical.starts_with(&home_canonical) {
-            return Ok(());
-        }
     }
     Err(format!(
         "Dossier non autorisé : {}. Sélectionnez-le avec le sélecteur de dossiers.",
@@ -96,6 +114,17 @@ pub fn assert_within(
 ) -> Result<std::path::PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("Empty path".to_string());
+    }
+
+    // `..` escapes are rejected up front: for a not-yet-existing target the
+    // deepest existing ancestor may still be inside a root while the raw tail
+    // re-appended below contains `..`, which the OS would then resolve
+    // outside the roots when the caller creates/writes the path.
+    if has_parent_dir(path) {
+        let display = path.to_string_lossy().into_owned();
+        return Err(format!(
+            "Path '{display}' contains a parent-directory component"
+        ));
     }
 
     // Preferred path: the target already exists. Canonicalize resolves
@@ -150,7 +179,7 @@ pub(crate) fn anchored_project_root<R: tauri::Runtime>(
 
 /// Returns the list of FS roots a destructive/read command is allowed to touch:
 /// the app's data/config directories (templates, saved history, etc. live there)
-/// plus the project root anchored Rust-side by `open_project` / `create_project`.
+/// plus the project root anchored Rust-side by `activate_project`.
 pub fn allowed_roots<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(data_dir) = app.path().app_data_dir() {
@@ -165,8 +194,9 @@ pub fn allowed_roots<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<std::p
     roots
 }
 
-/// Anchors the Rust-side project root. Only called from `create_project` / `open_project`,
-/// after `ensure_project_dir_allowed` validated the dir came from a native picker.
+/// Anchors the Rust-side project root. Called by `activate_project` only,
+/// after `ensure_project_dir_allowed` validated the dir came from a native picker
+/// (or from the history re-granted at startup).
 /// Also clears the PDF export anchor so switching projects always re-asks for a save destination.
 pub(crate) fn set_project_root<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -248,7 +278,11 @@ pub async fn open_folder_dialog() -> Option<String> {
 
 /// Creates a new project directory with an optional content in `main.typ` file inside
 /// Add an entry to the history database for this project
-/// Returns the full path of the created project folder
+/// Returns the full path of the created project folder.
+///
+/// The FS sandbox root is deliberately NOT switched here: the frontend first
+/// flushes the previous project's pending autosave (which must still be
+/// allowed under the old root) and then calls `activate_project`.
 #[tauri::command]
 pub async fn create_project(
     app: tauri::AppHandle,
@@ -267,7 +301,6 @@ pub async fn create_project(
     ensure_project_dir_allowed(&app, &base)?;
     let project_path = base.join(&name);
     std::fs::create_dir_all(&project_path).map_err(|e| e.to_string())?;
-    set_project_root(&app, &project_path);
     let typ_path = project_path.join("main.typ");
     if !typ_path.exists() {
         typst_ide_core::fs::write_atomic(&typ_path, content.as_deref().unwrap_or("").as_bytes())
@@ -276,7 +309,9 @@ pub async fn create_project(
     // Add an entry to the history database
     {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
-        history_db::add_entry(&conn, &name, &project_path.to_string_lossy())
+        // The project was created inside a picked base folder: its path is
+        // picker-validated, so it may be re-granted at the next startup.
+        history_db::add_entry(&conn, &name, &project_path.to_string_lossy(), true)
             .map_err(|e| e.to_string())?;
     }
 
@@ -292,12 +327,19 @@ pub struct ProjectInfo {
 }
 
 /// Opens an existing project directory: finds a `.typ` file (preferring
-/// `main.typ` when present) and returns its content
+/// `main.typ` when present) and returns its content.
+///
+/// Does all validation/IO but does NOT change the anchored project root: the
+/// frontend must be able to flush the previous project's pending autosave
+/// (checked against the old root) before switching. It then calls
+/// `activate_project`. A failed open therefore leaves the sandbox untouched.
 #[tauri::command]
-pub async fn open_project(app: tauri::AppHandle, dir_path: String) -> Result<ProjectInfo, String> {
+pub async fn open_project<R: tauri::Runtime + 'static>(
+    app: tauri::AppHandle<R>,
+    dir_path: String,
+) -> Result<ProjectInfo, String> {
     let dir = std::path::PathBuf::from(&dir_path);
     ensure_project_dir_allowed(&app, &dir)?;
-    set_project_root(&app, &dir);
     let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
     let mut typ_paths: Vec<std::path::PathBuf> = entries
         .filter_map(|e| e.ok())
@@ -338,6 +380,44 @@ pub async fn open_project(app: tauri::AppHandle, dir_path: String) -> Result<Pro
         typ_file,
         content,
     })
+}
+
+/// Anchors the project root after the frontend flushed the previous project's
+/// pending autosave. `open_project` / `create_project` only validate and do
+/// their IO; the root is switched here, as the last step of a project switch.
+/// The grant check is re-run so a forged invoke cannot anchor an arbitrary
+/// folder without a picker grant (or a history re-grant).
+#[tauri::command]
+pub async fn activate_project(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HistoryDbState>,
+    dir_path: String,
+) -> Result<(), String> {
+    let dir = std::path::PathBuf::from(&dir_path);
+    ensure_project_dir_allowed(&app, &dir)?;
+    set_project_root(&app, &dir);
+    // Opening (not merely previewing) a picked project records it in history
+    // as picker-granted, so "recent projects" survive a restart without
+    // re-opening the whole FS sandbox to arbitrary stored paths.
+    if let Ok(conn) = state.0.lock() {
+        remember_granted_project(&conn, &dir, &dir_path);
+    }
+    Ok(())
+}
+
+/// Records `dir` in the history as picker-granted, but only when it actually
+/// is granted. History paths that were merely typed are never upgraded here.
+fn remember_granted_project(conn: &rusqlite::Connection, dir: &std::path::Path, dir_path: &str) {
+    if !is_granted(dir) {
+        return;
+    }
+    let name = dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // Best effort: a history write failure must not abort a project switch.
+    let _ = history_db::add_entry(conn, &name, dir_path, true);
 }
 
 #[tauri::command]
@@ -459,6 +539,18 @@ fn collect_entries(
 #[cfg(test)]
 mod tests {
     use super::FileEntry;
+    use tauri::Manager;
+
+    /// Mock app carrying the FS anchors used by the sandbox tests below.
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(crate::state::ProjectRootState(std::sync::Mutex::new(None)))
+            .manage(crate::state::PdfExportPathState(std::sync::Mutex::new(
+                None,
+            )))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
 
     fn collect(root: &std::path::Path) -> Vec<FileEntry> {
         let mut out = Vec::new();
@@ -521,6 +613,164 @@ mod tests {
             .map(|e| e.relative_path)
             .collect();
         assert_eq!(rels, vec!["dangling"]);
+    }
+
+    // -----------------------------------------------------------
+    // `..` escapes (assert_within / is_granted)
+    // -----------------------------------------------------------
+
+    #[test]
+    fn assert_within_rejects_parent_dir_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = [root.as_path()];
+
+        // `nope` does not exist, so the deepest existing ancestor found by
+        // the old code was the root itself; the raw `..` tail was re-appended
+        // and the OS would then resolve the write outside the root.
+        let outside = root.join("nope/../../../outside.txt");
+        assert!(
+            super::assert_within(&outside, &roots).is_err(),
+            "`..` escape must be rejected even when the existing ancestor is the root"
+        );
+        let passwd = root.join("nope/../../../etc/passwd");
+        assert!(
+            super::assert_within(&passwd, &roots).is_err(),
+            "`..` escape towards /etc/passwd must be rejected"
+        );
+        // One level up is enough to leave the root.
+        let sibling = root.join("nope/../../outside.txt");
+        assert!(super::assert_within(&sibling, &roots).is_err());
+    }
+
+    #[test]
+    fn assert_within_still_accepts_a_missing_leaf_under_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = [root.as_path()];
+
+        let target = root.join("new-dir/leaf.txt");
+        let resolved = super::assert_within(&target, &roots)
+            .expect("a not-yet-created leaf under the root must still be allowed");
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(&root)
+                .unwrap()
+                .join("new-dir/leaf.txt")
+        );
+    }
+
+    #[test]
+    fn is_granted_rejects_parent_dir_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path().join("picked");
+        std::fs::create_dir_all(picked.join("sub")).unwrap();
+        super::register_granted_path(&picked);
+
+        assert!(super::is_granted(&picked));
+        assert!(super::is_granted(&picked.join("sub/file.txt")));
+        assert!(!super::is_granted(&picked.join("../../x")));
+        assert!(!super::is_granted(&picked.join("sub/../x")));
+    }
+
+    // -----------------------------------------------------------
+    // Project directory grants (Flatpak portal model)
+    // -----------------------------------------------------------
+
+    #[test]
+    fn sandbox_mount_requires_a_canonical_run_user_path() {
+        // Textual prefix is not enough: nothing is actually mounted there.
+        assert!(!super::is_sandbox_mount(std::path::Path::new(
+            "/run/user/999999999/typst-ide-not-mounted"
+        )));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!super::is_sandbox_mount(dir.path()));
+    }
+
+    #[test]
+    fn unpicked_home_folder_is_rejected() {
+        let app = mock_app();
+        let home = app.path().home_dir().unwrap();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let target = home.join(format!("typst-ide-nonexistent-{unique}"));
+        assert!(!target.exists());
+        assert!(
+            super::ensure_project_dir_allowed(app.handle(), &target).is_err(),
+            "a folder under $HOME that was never picked must be rejected"
+        );
+    }
+
+    #[test]
+    fn granted_folder_is_still_accepted() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        assert!(super::ensure_project_dir_allowed(app.handle(), &project).is_err());
+        super::register_granted_path(&project);
+        assert!(super::ensure_project_dir_allowed(app.handle(), &project).is_ok());
+    }
+
+    #[test]
+    fn only_picker_granted_paths_are_recorded_as_granted_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project_str = project.to_string_lossy().into_owned();
+
+        let conn = typst_ide_core::database::history_db::init_db(":memory:").unwrap();
+
+        // A path that was never picked is not recorded as granted.
+        super::remember_granted_project(&conn, &project, &project_str);
+        assert!(
+            typst_ide_core::database::history_db::get_granted_paths(&conn)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Once picked, it is recorded and can be re-granted at startup.
+        super::register_granted_path(&project);
+        super::remember_granted_project(&conn, &project, &project_str);
+        assert_eq!(
+            typst_ide_core::database::history_db::get_granted_paths(&conn).unwrap(),
+            vec![project_str]
+        );
+    }
+
+    #[test]
+    fn failed_open_project_does_not_switch_the_anchored_root() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let broken = dir.path().join("broken");
+        std::fs::create_dir_all(&broken).unwrap(); // no `.typ` file inside
+
+        super::register_granted_path(&broken);
+        super::set_project_root(app.handle(), &current);
+        let anchored = super::anchored_project_root(app.handle());
+        assert_eq!(
+            anchored,
+            Some(std::fs::canonicalize(&current).unwrap()),
+            "precondition: the previous project is anchored"
+        );
+
+        let result = tauri::async_runtime::block_on(super::open_project(
+            app.handle().clone(),
+            broken.to_string_lossy().into_owned(),
+        ));
+        assert!(result.is_err(), "a folder without `.typ` must fail to open");
+        assert_eq!(
+            super::anchored_project_root(app.handle()),
+            anchored,
+            "a failed open must leave the previous project root anchored"
+        );
     }
 }
 

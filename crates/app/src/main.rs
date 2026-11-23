@@ -96,6 +96,15 @@ fn main() {
             let history_db_path = data_dir.join("history.db");
             let history_conn =
                 init_db_with_dialog("history", &history_db_path, history_db::init_db)?;
+            // "Recent projects" must keep working after a restart: the FS
+            // sandbox only accepts user-picked paths, so re-grant the paths
+            // stored in the history. `register_granted_path` ignores paths
+            // that cannot be canonicalized (deleted/moved folders), they are
+            // simply not granted and the frontend asks the user to pick them
+            // again.
+            for path in history_db::get_granted_paths(&history_conn).unwrap_or_default() {
+                fs::register_granted_path(std::path::Path::new(&path));
+            }
             app.manage(HistoryDbState(Mutex::new(history_conn)));
 
             app.manage(CompileState::new());
@@ -147,6 +156,7 @@ fn main() {
             fs::open_folder_dialog,
             fs::create_project,
             fs::open_project,
+            fs::activate_project,
             fs::read_file,
             fs::save_file,
             fs::rename_file,
