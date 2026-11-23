@@ -74,8 +74,17 @@ pub async fn export_config(payload: String) -> Result<Option<String>, String> {
         None => return Ok(None),
     };
 
-    std::fs::write(&path, payload).map_err(|e| format!("{path}: {e}"))?;
+    write_export_file(Path::new(&path), &payload)?;
     Ok(Some(path))
+}
+
+/// Writes the export payload through the crash-safe helper: the content goes to
+/// a sibling temp file that is atomically renamed over the target, so a crash
+/// mid-write leaves either the previous or the new complete file and can never
+/// truncate an existing configuration.
+fn write_export_file(path: &Path, payload: &str) -> Result<(), String> {
+    typst_ide_core::fs::write_atomic(path, payload.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Opens an "open" dialog and returns the raw content of the chosen file.
@@ -284,4 +293,40 @@ fn resolve_relative(dir: &Path, rel: &str) -> Result<PathBuf, String> {
         dest.push(segment);
     }
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_export_file_writes_and_fully_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("typst-ide-config.json");
+
+        write_export_file(&path, r#"{"format":"typst-ide-config"}"#).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"format":"typst-ide-config"}"#
+        );
+
+        // A longer payload replaces the previous file entirely...
+        let longer = format!(r#"{{"padding":"{}"}}"#, "x".repeat(4096));
+        write_export_file(&path, &longer).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), longer);
+        // ...and so does a shorter one: no tail of the old content survives.
+        write_export_file(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+        // The atomic writer renames its temp file: no `.tmp-*` sibling remains.
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.contains(".tmp-")),
+            "leftover temp file in {names:?}"
+        );
+        assert_eq!(names, vec!["typst-ide-config.json".to_string()]);
+    }
 }

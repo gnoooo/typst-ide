@@ -91,11 +91,34 @@ fn main() {
 
             let note_db_path = data_dir.join("notes.db");
             let note_conn = init_db_with_dialog("notes", &note_db_path, notes_db::init_db)?;
-            app.manage(NotesDbState(Mutex::new(note_conn)));
 
             let history_db_path = data_dir.join("history.db");
             let history_conn =
                 init_db_with_dialog("history", &history_db_path, history_db::init_db)?;
+
+            // Notes used to be linked by a hash of the path string exactly as
+            // the frontend sent it, so the same folder reached through a
+            // trailing slash, a `.` segment or a symlink lost its notes. The
+            // hash now normalizes the path; this one-time (idempotent) pass
+            // re-links the notes written by previous versions. It needs both
+            // databases, and a failure must never stop the app from starting.
+            let history_paths: Vec<String> = match history_db::get_history(&history_conn) {
+                Ok(entries) => entries.into_iter().map(|entry| entry.path).collect(),
+                Err(error) => {
+                    eprintln!("Notes: cannot read the history to migrate project ids: {error}");
+                    Vec::new()
+                }
+            };
+            match notes_db::migrate_project_ids(&note_conn, &history_paths) {
+                Ok(0) => {}
+                Ok(updated) => {
+                    eprintln!("Notes: re-linked {updated} note(s) to their normalized project id")
+                }
+                Err(error) => eprintln!("Notes: project id migration failed: {error}"),
+            }
+
+            app.manage(NotesDbState(Mutex::new(note_conn)));
+
             // "Recent projects" must keep working after a restart: the FS
             // sandbox only accepts user-picked paths, so re-grant the paths
             // stored in the history. `register_granted_path` ignores paths

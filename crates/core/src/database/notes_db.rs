@@ -1,13 +1,78 @@
+use std::path::{Path, PathBuf};
+
 use chrono::Utc;
 use rusqlite::{Connection, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub fn project_id_from_path(path: &str) -> String {
+/// Lowercase hex SHA-256 of a byte string (the id format stored in `notes`).
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(path.as_bytes());
+    hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// Id used by older versions: the raw path string, byte for byte. Only kept to
+/// find (and re-link) the notes written by those versions.
+fn legacy_project_id(path: &str) -> String {
+    sha256_hex(path.as_bytes())
+}
+
+/// Normalizes a project path so that every spelling of the same folder hashes
+/// identically:
+///
+/// * an existing path is canonicalized, which resolves symlinks, `.`/`..` and
+///   trailing separators;
+/// * a missing path is normalized lexically with `Path::components()`, which
+///   drops `.`, duplicate separators and a trailing separator while keeping
+///   `..` semantics (the folder may simply not have been created yet).
+///
+/// Canonicalizing is deliberately best-effort: an unreadable path (permissions,
+/// race with a deletion) falls back to the lexical form instead of failing.
+fn normalize_project_path(path: &str) -> PathBuf {
+    let raw = Path::new(path);
+    if raw.exists()
+        && let Ok(canonical) = std::fs::canonicalize(raw)
+    {
+        return canonical;
+    }
+    raw.components().collect()
+}
+
+/// Hash of the project path, used as the project id of notes and history.
+///
+/// The path is normalized first (see [`normalize_project_path`]) so the same
+/// folder opened through a trailing slash, a `.` segment or a symlink keeps its
+/// notes. The result stays a 64-character hex SHA-256.
+pub fn project_id_from_path(path: &str) -> String {
+    sha256_hex(normalize_project_path(path).as_os_str().as_encoded_bytes())
+}
+
+/// One-time, idempotent migration of the project-scoped notes written before
+/// [`project_id_from_path`] normalized paths.
+///
+/// `paths` are the project paths known to the app (the history entries). For
+/// each of them the legacy raw-string hash and the normalized hash are
+/// computed; when they differ, the notes stored under the legacy id are
+/// re-linked to the normalized one. Returns the number of note rows updated.
+///
+/// Running it again is a no-op: the legacy id no longer matches any row.
+pub fn migrate_project_ids(conn: &Connection, paths: &[String]) -> Result<usize> {
+    // One transaction so a failure re-links nothing rather than half the notes.
+    let tx = conn.unchecked_transaction()?;
+    let mut stmt = tx.prepare("UPDATE notes SET project_id = ?1 WHERE project_id = ?2")?;
+    let mut updated = 0;
+    for path in paths {
+        let legacy = legacy_project_id(path);
+        let normalized = project_id_from_path(path);
+        if legacy != normalized {
+            updated += stmt.execute((&normalized, &legacy))?;
+        }
+    }
+    drop(stmt);
+    tx.commit()?;
+    Ok(updated)
 }
 
 pub fn init_db(path: &str) -> Result<Connection> {
@@ -325,5 +390,180 @@ mod tests {
         assert!(import_notes(&conn, &notes).is_err());
         // La ligne valide insérée en premier ne doit pas avoir persisté.
         assert!(get_all_notes(&conn).unwrap().is_empty());
+    }
+
+    // ###########################################################
+    // Path normalization
+
+    /// A path inside a temp dir that does not exist, so the lexical branch of
+    /// the normalization is exercised deterministically.
+    fn missing_path(dir: &tempfile::TempDir, child: &str) -> String {
+        let path = dir.path().join(child);
+        assert!(!path.exists());
+        path.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn trailing_slash_hashes_like_no_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = missing_path(&dir, "no-such-project");
+
+        let plain = project_id_from_path(&base);
+        assert_eq!(project_id_from_path(&format!("{base}/")), plain);
+        assert_eq!(plain.len(), 64);
+        assert!(plain.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn dot_segments_are_normalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = missing_path(&dir, "no-such/a/b");
+        let dotted = format!("{}/./b", dir.path().join("no-such/a").display());
+
+        assert_eq!(project_id_from_path(&dotted), project_id_from_path(&plain));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_hashes_like_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert_eq!(
+            project_id_from_path(link.to_str().unwrap()),
+            project_id_from_path(target.to_str().unwrap())
+        );
+        // A trailing slash on the symlink must not change it either.
+        assert_eq!(
+            project_id_from_path(&format!("{}/", link.display())),
+            project_id_from_path(target.to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn distinct_paths_keep_distinct_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(
+            project_id_from_path(&missing_path(&dir, "project-a")),
+            project_id_from_path(&missing_path(&dir, "project-b"))
+        );
+    }
+
+    // ###########################################################
+    // Project id migration
+
+    /// A path whose legacy (raw string) and normalized hashes differ: the
+    /// existing temp dir canonicalizes without the trailing separator.
+    fn migratable_path(dir: &tempfile::TempDir) -> String {
+        let path = format!("{}/", dir.path().display());
+        assert_ne!(legacy_project_id(&path), project_id_from_path(&path));
+        path
+    }
+
+    #[test]
+    fn migration_relinks_a_legacy_note_to_the_normalized_id() {
+        let conn = fresh_db();
+        let dir = tempfile::tempdir().unwrap();
+        let path = migratable_path(&dir);
+        let legacy = legacy_project_id(&path);
+        let normalized = project_id_from_path(&path);
+
+        add_note(&conn, "Old", "content", "project", Some(&legacy)).unwrap();
+        assert_eq!(migrate_project_ids(&conn, &[path]).unwrap(), 1);
+
+        let found = get_project_notes(&conn, &normalized).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Old");
+        assert!(get_project_notes(&conn, &legacy).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_leaves_a_note_already_under_the_normalized_id_alone() {
+        let conn = fresh_db();
+        let dir = tempfile::tempdir().unwrap();
+        let path = migratable_path(&dir);
+        let normalized = project_id_from_path(&path);
+
+        add_note(&conn, "Current", "content", "project", Some(&normalized)).unwrap();
+        assert_eq!(migrate_project_ids(&conn, &[path]).unwrap(), 0);
+        assert_eq!(get_project_notes(&conn, &normalized).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_is_idempotent() {
+        let conn = fresh_db();
+        let dir = tempfile::tempdir().unwrap();
+        let path = migratable_path(&dir);
+        add_note(
+            &conn,
+            "Old",
+            "content",
+            "project",
+            Some(&legacy_project_id(&path)),
+        )
+        .unwrap();
+
+        assert_eq!(
+            migrate_project_ids(&conn, std::slice::from_ref(&path)).unwrap(),
+            1
+        );
+        // Second run: nothing is stored under the legacy id any more.
+        assert_eq!(
+            migrate_project_ids(&conn, std::slice::from_ref(&path)).unwrap(),
+            0
+        );
+        assert_eq!(get_all_notes(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_does_not_touch_other_projects_or_global_notes() {
+        let conn = fresh_db();
+        let migrated_dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let migrated_path = migratable_path(&migrated_dir);
+        let other_path = migratable_path(&other_dir);
+        let other_legacy = legacy_project_id(&other_path);
+
+        add_note(
+            &conn,
+            "Migrated",
+            "c",
+            "project",
+            Some(&legacy_project_id(&migrated_path)),
+        )
+        .unwrap();
+        add_note(&conn, "Other", "c", "project", Some(&other_legacy)).unwrap();
+        add_note(&conn, "Global", "c", "global", None).unwrap();
+
+        assert_eq!(migrate_project_ids(&conn, &[migrated_path]).unwrap(), 1);
+
+        // The unrelated project keeps its own (still legacy) id...
+        assert_eq!(get_project_notes(&conn, &other_legacy).unwrap().len(), 1);
+        assert!(
+            get_project_notes(&conn, &project_id_from_path(&other_path))
+                .unwrap()
+                .is_empty()
+        );
+        // ...and global notes (project_id NULL) are never matched.
+        assert_eq!(get_global_notes(&conn).unwrap().len(), 1);
+        assert_eq!(get_all_notes(&conn).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn migration_with_no_known_path_is_a_noop() {
+        let conn = fresh_db();
+        add_note(
+            &conn,
+            "Old",
+            "c",
+            "project",
+            Some(&legacy_project_id("/tmp/x/")),
+        )
+        .unwrap();
+        assert_eq!(migrate_project_ids(&conn, &[]).unwrap(), 0);
+        assert_eq!(get_all_notes(&conn).unwrap().len(), 1);
     }
 }
