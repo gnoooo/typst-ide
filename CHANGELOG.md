@@ -1,6 +1,25 @@
 # Release Notes
 
+## Unreleased
+
+### Fixes
+
+- **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
+- **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) now receives every page instead of only the diff, so it no longer stays blank or misses pages.
+- **File safety** : a move never replaces an existing destination (including hidden files that the tree does not list), imports add a numeric suffix instead of overwriting, and folder copies skip symlinks and refuse to copy a folder into itself.
+- **Bibliography** : values are written brace-delimited (literal quotes are valid BibLaTeX, `""` doubling was not), entry/field names and braces are validated, multi-line values and `@string`/`@comment`/`@preamble` are parsed correctly, and concurrent read-modify-writes are serialized.
+- **Security** : the FS sandbox no longer accepts any folder under `$HOME` or any path containing `..`, the Flatpak portal check resolves the path first, and only picker-granted history entries are re-granted at startup.
+- **Packages** : Typst's own package cache/data directories are reused (including `@local` packages), downloads time out after 30 s, and archives are extracted atomically outside the file-cache lock.
+- **Notes** : project ids normalize trailing slashes and symlinks, with a one-time migration of existing notes.
+- **Config** : exports are written atomically.
+- **i18n** : backend errors and native dialog titles follow the UI language instead of being hard-coded in French.
+
+### For developers
+
+- `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
+
 ## v1.8.1
+
 
 ### Highlights
 
