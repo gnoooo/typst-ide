@@ -179,8 +179,20 @@ fn suggest_font_returns_none_for_unknown_names() {
     assert!(crate::commands::misc::suggest_font("zzzzz_not_a_font".into()).is_none());
 }
 
+/// Serializes the tests that exercise the preview compile pipeline. The preview
+/// caches (`PREVIEW_WORLD`, `LAST_PREVIEW_HASHES`, `SVG_CACHE`) are process-global
+/// statics shared by every test in this binary, and the harness runs tests in
+/// parallel: without this lock one test would swap the world / changed-pages
+/// baseline under another.
+static PREVIEW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    PREVIEW_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 #[test]
 fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
+    let _guard = preview_test_lock();
     let app = mock_app();
 
     let result = crate::commands::preview::render_preview(
@@ -188,6 +200,7 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.state::<CompileState>(),
         "Hello world".into(),
         None,
+        true,
     );
     let pages = tauri::async_runtime::block_on(result)
         .unwrap_or_else(|_| panic!("valid source should compile"));
@@ -199,6 +212,7 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.state::<CompileState>(),
         "#let : not valid".into(),
         None,
+        false,
     ));
     match errors {
         Ok(_) => panic!("invalid source should not compile"),
@@ -231,6 +245,7 @@ const PNG_BLUE_B64: &str =
 
 #[test]
 fn preview_picks_up_image_rewritten_externally() {
+    let _guard = preview_test_lock();
     let app = mock_app();
 
     // Unique project root per test: the persistent preview world (keyed by
@@ -247,6 +262,7 @@ fn preview_picks_up_image_rewritten_externally() {
             app.state::<CompileState>(),
             source.clone(),
             None,
+            false,
         ));
         result.unwrap_or_else(|e| {
             panic!(
@@ -272,6 +288,89 @@ fn preview_picks_up_image_rewritten_externally() {
     let v3 = render();
     assert!(v3.pages.is_empty());
     assert_eq!(v2.page_hashes[0], v3.page_hashes[0]);
+
+    // A full request must resend every page even though nothing changed:
+    // this is the app-layer wiring of the `full` flag (CompileRequest → worker).
+    let v4 = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
+        app.handle().clone(),
+        app.state::<CompileState>(),
+        source.clone(),
+        None,
+        true,
+    ))
+    .unwrap_or_else(|e| {
+        panic!(
+            "full compile must succeed: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(v4.pages.len(), v4.page_hashes.len());
+    assert!(!v4.pages.is_empty());
+}
+
+#[test]
+fn compile_root_without_project_is_the_app_data_dir() {
+    let app = mock_app();
+    let handle = app.handle();
+
+    // No project was opened: the Rust anchor is empty, so the compile root
+    // must not be the process current directory (or the user's home).
+    assert_eq!(crate::commands::fs::anchored_project_root(handle), None);
+
+    let root = crate::commands::project_paths::compile_root(handle);
+    let app_data = handle
+        .path()
+        .app_data_dir()
+        .expect("the test environment must resolve the app data dir");
+    assert_eq!(
+        root, app_data,
+        "without a project the compile root must be the app data dir"
+    );
+    assert_ne!(
+        root,
+        std::env::current_dir().unwrap(),
+        "the compile root must never fall back to the process current directory"
+    );
+    assert!(
+        root.is_dir(),
+        "compile_root must create the app data dir if needed"
+    );
+}
+
+#[test]
+fn preview_without_project_compiles_with_the_app_data_dir_root() {
+    let _guard = preview_test_lock();
+    let app = mock_app();
+    let handle = app.handle().clone();
+
+    assert_eq!(crate::commands::fs::anchored_project_root(&handle), None);
+
+    // "Hello world" needs no project files, but the preview must still compile
+    // when no project is anchored: render_preview roots the world at the app
+    // data dir instead of the process cwd.
+    let result = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
+        handle.clone(),
+        app.state::<CompileState>(),
+        "Hello world".into(),
+        None,
+        true,
+    ));
+    let preview = result.unwrap_or_else(|e| {
+        panic!(
+            "preview without a project must compile: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    assert!(!preview.pages.is_empty());
+    assert!(preview.pages[0].svg.starts_with("<svg"));
+
+    // And the root used for that compile is the app data dir, not the cwd.
+    let root = crate::commands::project_paths::compile_root(&handle);
+    let app_data = handle
+        .path()
+        .app_data_dir()
+        .expect("the test environment must resolve the app data dir");
+    assert_eq!(root, app_data);
 }
 
 // ---------------------------------------------------------------

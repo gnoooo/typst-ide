@@ -2,7 +2,7 @@
 
 use typst_ide_core::compiler::compile_to_pdf;
 
-use crate::commands::fs::anchored_project_root;
+use crate::commands::project_paths::compile_root;
 use crate::state::PdfExportPathState;
 use tauri::Manager;
 use tauri::Runtime;
@@ -73,6 +73,8 @@ mod tests {
 /// Compiles `source` to PDF and writes it to the Rust-anchored export path (set by `pick_pdf_path`).
 /// Neither the destination nor the compile root comes from the frontend: a forged invoke cannot
 /// choose where to write, nor widen the read sandbox (the invoke arguments are not consulted).
+/// The root matches the preview's (`compile_root`): the anchored project when one is open,
+/// otherwise the app data directory instead of the process current directory.
 #[tauri::command]
 pub async fn export_pdf<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
@@ -88,7 +90,7 @@ pub async fn export_pdf<R: Runtime + 'static>(
             "Aucune destination d'export : utilisez « Exporter le PDF sous… »".to_string()
         })?
     };
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = compile_to_pdf(root.as_deref(), &source)?;
         typst_ide_core::fs::write_atomic(dest, &bytes).map_err(|e| e.to_string())

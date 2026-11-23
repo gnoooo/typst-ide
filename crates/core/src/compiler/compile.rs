@@ -205,7 +205,8 @@ pub struct RenderedPage {
 /// Result returned by `compile_to_preview_html`.
 #[derive(Serialize, Clone)]
 pub struct PreviewResult {
-    /// Only pages whose content changed since the last successful compile.
+    /// Pages whose content changed since the last successful compile, or every
+    /// page when the compile was requested with `full = true`.
     pub pages: Vec<RenderedPage>,
     /// Hex-encoded hashes of all pages in document order.
     /// The frontend uses this to add/remove pages and to skip unchanged divs.
@@ -360,10 +361,19 @@ pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
 /// 2. **SVG page cache**: each compiled `Page` is hashed with `typst_utils::hash128`.
 ///    The SVG string for unchanged pages is returned from the cache without
 ///    calling `typst_svg::svg` again, which is the most expensive per-page step.
+///
+/// `full` controls what is returned in `PreviewResult::pages`: when true every
+/// page is included (the SVG cache is still reused, so unchanged pages are not
+/// re-rendered); when false only the pages whose hash changed since the last
+/// successful compile are included. A full payload is required whenever the
+/// receiving preview starts from an empty DOM (new or reloaded preview window,
+/// switch back to the embedded preview after using the external one), because
+/// a diff payload would leave it blank or missing pages.
 pub fn compile_to_preview_html(
     root: Option<&str>,
     content: &str,
     cursor: Option<(u32, u32)>,
+    full: bool,
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
     let t_total = Instant::now();
 
@@ -440,7 +450,10 @@ pub fn compile_to_preview_html(
         let hash = typst_utils::hash128(page);
         all_hashes.push(hash);
 
-        if length_changed || last_hashes.get(i) != Some(&hash) {
+        // A full render returns every page even when its hash matches the
+        // previous compile: the receiver may have missed the earlier payload
+        // entirely. The SVG cache below still avoids re-rendering it.
+        if full || length_changed || last_hashes.get(i) != Some(&hash) {
             let t_page = Instant::now();
             let cached = svg_guard.contains_key(&hash);
             let svg = svg_guard
@@ -644,6 +657,28 @@ mod tests {
     use pdf_extract::extract_text;
     use tempfile::tempdir;
 
+    /// Serializes the tests that exercise the preview pipeline. `PREVIEW_WORLD`,
+    /// `LAST_PREVIEW_HASHES` and `SVG_CACHE` are process-global and the test
+    /// harness runs tests in parallel: without this lock a compile in one test
+    /// would swap the world / diff baseline under another, making the
+    /// page-diff assertions non-deterministic.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Compiles a preview and turns diagnostics into a readable panic message
+    /// (`DiagnosticInfo` intentionally does not implement `Debug`).
+    fn compile_preview(root: Option<&str>, content: &str, full: bool) -> PreviewResult {
+        compile_to_preview_html(root, content, None, full).unwrap_or_else(|diags| {
+            panic!(
+                "preview compile failed: {:?}",
+                diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+            )
+        })
+    }
+
     #[test]
     fn test_compile() {
         let dir = tempdir().unwrap();
@@ -673,12 +708,13 @@ mod tests {
 
     #[test]
     fn resolve_click_maps_preview_click_to_source_position() {
+        let _guard = preview_test_lock();
         // Mirrors the production flow: render_preview warms the persistent
         // world cache, then resolve_click reuses it to map a click.
         let root = Some("/tmp/opencode/click-test-root".to_string());
         let content = "Hello world";
 
-        let res = compile_to_preview_html(root.as_deref(), content, None)
+        let res = compile_to_preview_html(root.as_deref(), content, None, false)
             .map_err(|d| {
                 d.iter()
                     .map(|x| x.message.clone())
@@ -717,10 +753,11 @@ mod tests {
 
     #[test]
     fn preview_survives_a_poisoned_world_cache() {
+        let _guard = preview_test_lock();
         // Same root as the click test above: the persistent world cache is global,
         // and a compile with a different root would swap the world under a concurrently running test.
         let root = Some("/tmp/opencode/click-test-root".to_string());
-        let warm = compile_to_preview_html(root.as_deref(), "Hello", None);
+        let warm = compile_to_preview_html(root.as_deref(), "Hello", None, false);
         assert!(warm.is_ok(), "precondition: warm-up compile succeeds");
 
         // Poison the cache: panic while holding the lock (mirrors a Typst
@@ -733,7 +770,57 @@ mod tests {
         assert!(cache.is_poisoned(), "precondition: mutex got poisoned");
 
         // The next compile must recover instead of panicking on the poison.
-        let res = compile_to_preview_html(root.as_deref(), "Hello", None);
+        let res = compile_to_preview_html(root.as_deref(), "Hello", None, false);
         assert!(res.is_ok(), "preview must survive a poisoned world cache");
+    }
+
+    #[test]
+    fn full_compile_returns_all_pages_then_diff_returns_none_then_full_again() {
+        let _guard = preview_test_lock();
+        // Unique root: the world cache is process-global, so a root owned by
+        // this test keeps it isolated from the other preview tests.
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let content = "= Full render regression\n\nHello world";
+
+        // 1. A full compile must return every page, even on a cold cache.
+        let first = compile_preview(root.as_deref(), content, true);
+        assert!(
+            !first.pages.is_empty(),
+            "document must have at least one page"
+        );
+        assert_eq!(
+            first.pages.len(),
+            first.page_hashes.len(),
+            "a full compile must return every page"
+        );
+        let indices: Vec<usize> = first.pages.iter().map(|p| p.index).collect();
+        assert_eq!(
+            indices,
+            (0..first.page_hashes.len()).collect::<Vec<_>>(),
+            "full pages must be in document order"
+        );
+
+        // 2. The next diff compile with the same source has nothing to send.
+        let second = compile_preview(root.as_deref(), content, false);
+        assert!(
+            second.pages.is_empty(),
+            "unchanged source must produce no changed pages, got {}",
+            second.pages.len()
+        );
+        assert_eq!(
+            second.page_hashes, first.page_hashes,
+            "page hashes must be stable for unchanged source"
+        );
+
+        // 3. A new full request must resend every page again (this is what a
+        // freshly opened/reloaded preview window needs).
+        let third = compile_preview(root.as_deref(), content, true);
+        assert_eq!(
+            third.pages.len(),
+            third.page_hashes.len(),
+            "a full compile after a diff compile must return every page again"
+        );
+        assert_eq!(third.page_hashes, first.page_hashes);
     }
 }

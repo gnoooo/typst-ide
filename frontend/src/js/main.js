@@ -196,9 +196,12 @@ async function main() {
   // checkbox + toolbar button, both mapped onto the same state.
   initExternalPreviewMode(
     () => {
-      // Refresh the current render target: on enable the new preview window is
-      // (re)compiled, on disable the embedded panel gets the latest content.
-      forceCompile();
+      // Refresh the current render target with EVERY page: the target that just
+      // became active starts from an empty preview (new or reloaded external
+      // window) or missed all updates while the other target was active
+      // (embedded preview after disabling the external one). A diff payload
+      // would leave it blank or missing pages.
+      forceCompile({ full: true });
     },
     {
       // Same actions as the main toolbar buttons, triggered from the preview

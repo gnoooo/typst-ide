@@ -246,6 +246,11 @@ export function initPreview(opts) {
     _pendingRun = false;
     _debounceTimer = undefined;
     _lastCompileEnd = 0;
+    // A fresh preview starts from an empty DOM (new document, project change,
+    // or a full window reload): the next compile must send every page, not
+    // only the pages that changed since the previous, pre-reload compile.
+    _needsFullRender = true;
+    _fullRenderVersion++;
     const { onChange, debounceMs } = opts;
 
     onChange(() => {
@@ -298,8 +303,20 @@ export function initPreview(opts) {
 /**
  * Schedules an immediate compile, bypassing the debounce
  * Safe to call at any time, deduplicated if a compile is already running
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.full] request every page instead of only the pages
+ *  changed since the previous compile. Used when the render target starts from
+ *  an empty DOM (external preview window opened or reloaded, embedded preview
+ *  restored after the external one).
  */
-export function forceCompile() {
+export function forceCompile(options = {}) {
+    if (options?.full) {
+        // The flag survives until a compile succeeds, so a full request that
+        // coalesces with an in-flight compile is still honoured by the next one.
+        _needsFullRender = true;
+        _fullRenderVersion++;
+    }
     scheduleCompile();
 }
 
@@ -310,6 +327,27 @@ let _opts = null;
 
 /** Whether a compile is currently in flight */
 let _compileRunning = false;
+
+/**
+ * Whether the next compile must return every page instead of only the pages
+ * changed since the previous successful compile.
+ *
+ * The backend diffs pages against a process-global baseline and only sends the
+ * changed ones. A preview target that starts from an empty DOM (new or reloaded
+ * external window, embedded preview restored after using the external one, full
+ * window reload) would then stay blank or miss pages, so such compiles must ask
+ * for a full payload. Set on `initPreview()` and by `forceCompile({ full: true })`,
+ * cleared only after a compile that successfully delivered the full payload.
+ */
+let _needsFullRender = true;
+
+/**
+ * Bumped every time a full render is requested. `_doCompile` captures it before
+ * awaiting the IPC call and only clears `_needsFullRender` when no new full
+ * request arrived meanwhile, so a full request coalesced into a pending run is
+ * never lost.
+ */
+let _fullRenderVersion = 0;
 
 /**
  * Whether a new compile request arrived while one was in flight\
@@ -696,11 +734,16 @@ export async function renderUpdate(frame, preview, pageHashes, changedPages, opt
 
 async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError) {
     const cursor = getCursor?.() ?? null;
+    // Capture the request kind once: `_needsFullRender` may change while the
+    // compile is in flight (e.g. the external preview window becomes ready).
+    const full = _needsFullRender;
+    const fullRenderVersion = _fullRenderVersion;
     const t0 = performance.now();
     try {
         const result = await invoke('render_preview', {
             source,
             cursor,
+            full,
         });
         const ipcMs = Math.round(performance.now() - t0);
         const { pages: changedPages, page_hashes: pageHashes, jump_pos: jumpPos, timings } = result;
@@ -725,6 +768,13 @@ async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZo
                 onClickRegion: handleRegionClick,
             });
             writeMs = Math.round(performance.now() - tWrite);
+        }
+        // The full payload reached its target: later compiles may go back to
+        // diffing. Do not clear the flag if another full request arrived while
+        // this compile was in flight: the coalesced pending run must still send
+        // every page.
+        if (full && _fullRenderVersion === fullRenderVersion) {
+            _needsFullRender = false;
         }
         onDiagnostics?.([]);
         onSuccess?.();

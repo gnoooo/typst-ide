@@ -25,6 +25,11 @@ pub struct CompileRequest {
     pub root: Option<String>,
     pub source: String,
     pub cursor: Option<(u32, u32)>,
+    /// When true the worker returns every page instead of only the pages that
+    /// changed since the previous successful compile (see
+    /// `compile_to_preview_html`). Set when a preview target starts from an
+    /// empty DOM and must receive the whole document in one payload.
+    pub full: bool,
     pub result_tx: oneshot::Sender<Result<PreviewResult, Vec<DiagnosticInfo>>>,
 }
 
@@ -47,8 +52,12 @@ impl CompileState {
                     latest = req;
                 }
 
-                let result =
-                    compile_to_preview_html(latest.root.as_deref(), &latest.source, latest.cursor);
+                let result = compile_to_preview_html(
+                    latest.root.as_deref(),
+                    &latest.source,
+                    latest.cursor,
+                    latest.full,
+                );
 
                 // The latest requester gets the result; older superseded
                 // requests are silently dropped (the frontend only cares about

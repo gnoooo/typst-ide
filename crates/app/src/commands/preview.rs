@@ -1,6 +1,6 @@
 // Preview commands: compile to HTML, invalidate cache, resolve clicks
 
-use crate::commands::fs::anchored_project_root;
+use crate::commands::project_paths::compile_root;
 use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
@@ -20,21 +20,26 @@ pub struct CursorPos {
 /// Compiles Typst source code to a preview HTML document (pages rendered as inline SVGs)
 /// At most one compilation runs at a time. Pending requests are coalesced so
 /// only the latest source is compiled; older pending requests are dropped.
-/// The compile root is the Rust-anchored project root: the invoke arguments are not consulted.
+/// `full` asks for every page instead of only the pages changed since the
+/// previous successful compile (used when a preview target starts empty).
+/// The compile root is the Rust-anchored project root when a project is open,
+/// otherwise the app data directory: the invoke arguments are not consulted.
 #[tauri::command]
 pub async fn render_preview<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, CompileState>,
     source: String,
     cursor: Option<CursorPos>,
+    full: bool,
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     let cur = cursor.map(|c| (c.line_number, c.column));
     let (tx, rx) = oneshot::channel();
     let request = CompileRequest {
         root,
         source,
         cursor: cur,
+        full,
         result_tx: tx,
     };
     state.request_tx.send(request).map_err(|_| {
@@ -82,6 +87,8 @@ pub async fn invalidate_file_cache(path: Option<String>) {
 ///
 /// Runs on the blocking thread pool so it never freezes the UI even if
 /// the preview world lock is temporarily held by a concurrent compile.
+/// Uses the same compile root as `render_preview` so click resolution always
+/// targets the document that was actually rendered.
 #[tauri::command]
 pub async fn resolve_preview_click<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
@@ -90,7 +97,7 @@ pub async fn resolve_preview_click<R: Runtime + 'static>(
     x: f64,
     y: f64,
 ) -> Option<ClickResult> {
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
         resolve_click(root.as_deref(), &source, page, x, y)
     })
