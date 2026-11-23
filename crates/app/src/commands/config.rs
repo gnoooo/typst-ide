@@ -119,11 +119,13 @@ pub fn collect_export_data(
     history_state: tauri::State<'_, HistoryDbState>,
     app: tauri::AppHandle,
 ) -> Result<ExportData, String> {
-    let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
-    let notes = notes_db::get_all_notes(&notes_conn).map_err(|e| e.to_string())?;
-
+    // Always lock the history database before the notes one (same order as
+    // the import/delete commands) so concurrent commands cannot deadlock.
     let history_conn = history_state.0.lock().map_err(|e| e.to_string())?;
     let history = history_db::get_history(&history_conn).map_err(|e| e.to_string())?;
+
+    let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
+    let notes = notes_db::get_all_notes(&notes_conn).map_err(|e| e.to_string())?;
 
     let templates = read_templates_tree(&app)?;
 
@@ -135,23 +137,74 @@ pub fn collect_export_data(
 }
 
 /// Imports exported notes (merged: existing ids are skipped).
+///
+/// The imported notes carry the project ids of the exporting installation,
+/// which may predate the path normalization (raw-string hash) or come from the
+/// canonicalizing version. They are re-linked right away against the project
+/// paths known to the history database, so the notes are visible without
+/// waiting for a restart (the startup migration only runs once per database).
 #[tauri::command]
 pub fn import_notes_data(
     state: tauri::State<'_, NotesDbState>,
+    history_state: tauri::State<'_, HistoryDbState>,
     notes: Vec<NoteImport>,
 ) -> Result<usize, String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    notes_db::import_notes(&conn, &notes).map_err(|e| e.to_string())
+    // Lock order (history, then notes) is shared with `delete_history_entry`
+    // and `import_history_data`, so parallel imports cannot deadlock.
+    let history_conn = history_state.0.lock().map_err(|e| e.to_string())?;
+    let notes_conn = state.0.lock().map_err(|e| e.to_string())?;
+    import_notes_with_history(&notes_conn, &history_conn, &notes)
+}
+
+/// Inserts the notes, then re-links the ones written under an older project id.
+///
+/// The history paths are read after the insert (while the history lock is
+/// still held): a parallel `import_history_data` either committed before this
+/// point and is seen here, or sees these notes in its own re-link pass.
+fn import_notes_with_history(
+    notes_conn: &rusqlite::Connection,
+    history_conn: &rusqlite::Connection,
+    notes: &[NoteImport],
+) -> Result<usize, String> {
+    let inserted = notes_db::import_notes(notes_conn, notes).map_err(|e| e.to_string())?;
+
+    let paths: Vec<String> = history_db::get_history(history_conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    notes_db::migrate_project_ids(notes_conn, &paths).map_err(|e| e.to_string())?;
+
+    Ok(inserted)
 }
 
 /// Imports exported history entries (merged: existing ids/paths are skipped).
+///
+/// Re-links the notes of the imported projects that were still stored under an
+/// older id, so an imported configuration is immediately usable.
 #[tauri::command]
 pub fn import_history_data(
     state: tauri::State<'_, HistoryDbState>,
+    notes_state: tauri::State<'_, NotesDbState>,
     entries: Vec<HistoryImport>,
 ) -> Result<usize, String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    history_db::import_history(&conn, &entries).map_err(|e| e.to_string())
+    let history_conn = state.0.lock().map_err(|e| e.to_string())?;
+    let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
+    import_history_with_notes(&history_conn, &notes_conn, &entries)
+}
+
+/// Inserts the history entries and re-links the notes of their project paths.
+fn import_history_with_notes(
+    history_conn: &rusqlite::Connection,
+    notes_conn: &rusqlite::Connection,
+    entries: &[HistoryImport],
+) -> Result<usize, String> {
+    let inserted = history_db::import_history(history_conn, entries).map_err(|e| e.to_string())?;
+
+    let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+    notes_db::migrate_project_ids(notes_conn, &paths).map_err(|e| e.to_string())?;
+
+    Ok(inserted)
 }
 
 /// Imports exported templates. Template names and file paths are validated
@@ -334,5 +387,120 @@ mod tests {
             "leftover temp file in {names:?}"
         );
         assert_eq!(names, vec!["typst-ide-config.json".to_string()]);
+    }
+
+    // ###########################################################
+    // Import: re-link the project ids of the imported rows
+
+    use std::sync::Mutex;
+
+    use tauri::Manager;
+
+    /// Mock Tauri app with in-memory notes/history databases.
+    fn mock_db_app() -> tauri::App<tauri::test::MockRuntime> {
+        let notes = notes_db::init_db(":memory:").unwrap();
+        let history = history_db::init_db(":memory:").unwrap();
+
+        tauri::test::mock_builder()
+            .manage(NotesDbState(Mutex::new(notes)))
+            .manage(HistoryDbState(Mutex::new(history)))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    /// The id an older version stored for `path` (raw-string hash). The
+    /// normalized id is always present in `project_ids_for_path`; the other
+    /// entry is the legacy one for a path with a trailing slash.
+    fn legacy_id(path: &str) -> String {
+        let normalized = notes_db::project_id_from_path(path);
+        notes_db::project_ids_for_path(path)
+            .into_iter()
+            .find(|id| id != &normalized)
+            .expect("a trailing slash must give a distinct legacy id")
+    }
+
+    #[test]
+    fn imported_notes_are_relinked_to_the_normalized_project_id() {
+        let app = mock_db_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = format!("{}/", dir.path().display());
+        let normalized = notes_db::project_id_from_path(&path);
+        let stale = legacy_id(&path);
+
+        // The history knows the project (the same configuration import brings
+        // the matching history entry).
+        crate::commands::db::add_history_entry(
+            app.state::<HistoryDbState>(),
+            "Project".into(),
+            path.clone(),
+        )
+        .unwrap();
+
+        // The exported note still carries the pre-normalization id.
+        let imported = import_notes_data(
+            app.state::<NotesDbState>(),
+            app.state::<HistoryDbState>(),
+            vec![NoteImport {
+                id: "n1".into(),
+                title: "Imported".into(),
+                content: "c".into(),
+                scope: "project".into(),
+                project_id: Some(stale.clone()),
+            }],
+        )
+        .unwrap();
+        assert_eq!(imported, 1);
+
+        // Visible immediately, without waiting for a restart.
+        let notes =
+            crate::commands::db::get_project_notes(app.state::<NotesDbState>(), path.clone())
+                .unwrap();
+        assert_eq!(notes.len(), 1, "the imported note must be re-linked");
+        assert_eq!(notes[0].project_id.as_deref(), Some(normalized.as_str()));
+
+        let notes_conn = app.state::<NotesDbState>();
+        let conn = notes_conn.0.lock().unwrap();
+        assert!(
+            notes_db::get_project_notes(&conn, &stale).unwrap().is_empty(),
+            "no note may stay under the legacy id"
+        );
+    }
+
+    #[test]
+    fn imported_history_relinks_notes_already_in_the_database() {
+        let app = mock_db_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = format!("{}/", dir.path().display());
+        let normalized = notes_db::project_id_from_path(&path);
+        let stale = legacy_id(&path);
+
+        // A note imported before this fix is still stored under the legacy id,
+        // and the history does not know the project yet.
+        crate::commands::db::add_note(
+            app.state::<NotesDbState>(),
+            "Old".into(),
+            "c".into(),
+            "project".into(),
+            Some(stale.clone()),
+        )
+        .unwrap();
+
+        let imported = import_history_data(
+            app.state::<HistoryDbState>(),
+            app.state::<NotesDbState>(),
+            vec![HistoryImport {
+                id: "h1".into(),
+                name: "Project".into(),
+                path: path.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(imported, 1);
+
+        let notes =
+            crate::commands::db::get_project_notes(app.state::<NotesDbState>(), path.clone())
+                .unwrap();
+        assert_eq!(notes.len(), 1, "the imported project must re-link its notes");
+        assert_eq!(notes[0].project_id.as_deref(), Some(normalized.as_str()));
     }
 }

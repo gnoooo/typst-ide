@@ -10,7 +10,7 @@
 - **Bibliography** : values are written brace-delimited (literal quotes are valid BibLaTeX, `""` doubling was not), entry/field names and braces are validated, multi-line values and `@string`/`@comment`/`@preamble` are parsed correctly, and concurrent read-modify-writes are serialized.
 - **Security** : the FS sandbox no longer accepts any folder under `$HOME` or any path containing `..`, the Flatpak portal check resolves the path first, and only picker-granted history entries are re-granted at startup.
 - **Packages** : Typst's own package cache/data directories are reused (including `@local` packages), downloads time out after 30 s, and archives are extracted atomically outside the file-cache lock.
-- **Notes** : project ids normalize trailing slashes and symlinks, with a one-time migration of existing notes.
+- **Notes** : project ids are normalized textually (trailing slash, `.`, `//`, `..`) and no longer depend on the folder existing or on symlink resolution, so a project keeps its notes when its folder is temporarily missing (unmounted drive, symlinked parent) and removing the project purges all of them; a one-time migration re-links the notes written by older versions, and an imported configuration is re-linked immediately.
 - **Config** : exports are written atomically.
 - **i18n** : backend errors and native dialog titles follow the UI language instead of being hard-coded in French.
 
@@ -19,7 +19,6 @@
 - `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
 
 ## v1.8.1
-
 
 ### Highlights
 

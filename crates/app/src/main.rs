@@ -100,22 +100,30 @@ fn main() {
             // Notes used to be linked by a hash of the path string exactly as
             // the frontend sent it, so the same folder reached through a
             // trailing slash, a `.` segment or a symlink lost its notes. The
-            // hash now normalizes the path; this one-time (idempotent) pass
-            // re-links the notes written by previous versions. It needs both
+            // hash now normalizes the path textually; this migration re-links
+            // the notes written by previous versions once per notes database
+            // (`PRAGMA user_version`). Running it on every launch would be
+            // unsafe: the history can change (a folder moved, replaced by a
+            // symlink or reused by another project) and a later run could
+            // attach a project's notes to the wrong project. It needs both
             // databases, and a failure must never stop the app from starting.
-            let history_paths: Vec<String> = match history_db::get_history(&history_conn) {
-                Ok(entries) => entries.into_iter().map(|entry| entry.path).collect(),
+            match history_db::get_history(&history_conn) {
+                Ok(entries) => {
+                    let history_paths: Vec<String> =
+                        entries.into_iter().map(|entry| entry.path).collect();
+                    match notes_db::migrate_project_ids_once(&note_conn, &history_paths) {
+                        Ok(0) => {}
+                        Ok(updated) => eprintln!(
+                            "Notes: re-linked {updated} note(s) to their normalized project id"
+                        ),
+                        // A failure leaves the completion marker unset: the
+                        // next launch retries instead of silently skipping it.
+                        Err(error) => eprintln!("Notes: project id migration failed: {error}"),
+                    }
+                }
                 Err(error) => {
-                    eprintln!("Notes: cannot read the history to migrate project ids: {error}");
-                    Vec::new()
+                    eprintln!("Notes: cannot read the history to migrate project ids: {error}")
                 }
-            };
-            match notes_db::migrate_project_ids(&note_conn, &history_paths) {
-                Ok(0) => {}
-                Ok(updated) => {
-                    eprintln!("Notes: re-linked {updated} note(s) to their normalized project id")
-                }
-                Err(error) => eprintln!("Notes: project id migration failed: {error}"),
             }
 
             app.manage(NotesDbState(Mutex::new(note_conn)));

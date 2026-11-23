@@ -111,6 +111,12 @@ pub fn get_history(
 
 /// Deletes a history entry and, because removing a project from the app
 /// must not leave its notes behind, every project-scoped note of it
+///
+/// The notes may have been stored under any id this project ever had: the
+/// normalized one, the legacy raw-string hash (before the path normalization)
+/// or the canonical-path hash (the canonicalizing version). All of them are
+/// purged, so deleting a project whose folder is already gone (the path then
+/// canonicalizes differently, or not at all) cannot orphan its notes.
 #[tauri::command]
 pub fn delete_history_entry(
     history_state: tauri::State<'_, HistoryDbState>,
@@ -120,8 +126,7 @@ pub fn delete_history_entry(
     let history_conn = history_state.0.lock().map_err(|e| e.to_string())?;
     if let Some(path) = history_db::get_entry_path(&history_conn, &id).map_err(|e| e.to_string())? {
         let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
-        let project_id = notes_db::project_id_from_path(&path);
-        notes_db::delete_project_notes(&notes_conn, &project_id).map_err(|e| e.to_string())?;
+        notes_db::delete_project_notes_for_path(&notes_conn, &path).map_err(|e| e.to_string())?;
     }
     history_db::delete_history_entry(&history_conn, &id).map_err(|e| e.to_string())
 }
@@ -143,4 +148,133 @@ pub fn update_history_entry(
         }
         _ => e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use tauri::Manager;
+
+    /// Mock Tauri app with in-memory notes/history databases.
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        let notes = notes_db::init_db(":memory:").unwrap();
+        let history = history_db::init_db(":memory:").unwrap();
+
+        tauri::test::mock_builder()
+            .manage(NotesDbState(Mutex::new(notes)))
+            .manage(HistoryDbState(Mutex::new(history)))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn symlinked_project(dir: &tempfile::TempDir) -> String {
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        format!("{}/", link.display())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_history_entry_purges_every_historical_note_id() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = symlinked_project(&dir);
+
+        add_history_entry(
+            app.state::<HistoryDbState>(),
+            "Project".into(),
+            path.clone(),
+        )
+        .unwrap();
+
+        // Notes written by every version: normalized, legacy raw-string and
+        // canonical-path ids all coexist in the database.
+        let ids = notes_db::project_ids_for_path(&path);
+        assert_eq!(ids.len(), 3, "expected all historical ids, got {ids:?}");
+        for id in &ids {
+            add_note(
+                app.state::<NotesDbState>(),
+                "Project note".into(),
+                "c".into(),
+                "project".into(),
+                Some(id.clone()),
+            )
+            .unwrap();
+        }
+        add_note(
+            app.state::<NotesDbState>(),
+            "Global".into(),
+            "g".into(),
+            "global".into(),
+            None,
+        )
+        .unwrap();
+
+        let entry_id = get_history(app.state::<HistoryDbState>()).unwrap()[0]
+            .id
+            .clone();
+        delete_history_entry(
+            app.state::<HistoryDbState>(),
+            app.state::<NotesDbState>(),
+            entry_id,
+        )
+        .unwrap();
+
+        let left = get_all_notes(app.state::<NotesDbState>()).unwrap();
+        assert_eq!(left.len(), 1, "only the global note may survive: {left:?}");
+        assert_eq!(left[0].title, "Global");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_history_entry_whose_folder_is_gone_still_purges_its_notes() {
+        // The id was computed while the folder existed; deleting the folder
+        // must not change it, otherwise the notes are orphaned forever.
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let project = link.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.to_str().unwrap().to_string();
+
+        add_history_entry(
+            app.state::<HistoryDbState>(),
+            "Project".into(),
+            path.clone(),
+        )
+        .unwrap();
+        let project_id = get_current_project_id(path.clone());
+        add_note(
+            app.state::<NotesDbState>(),
+            "Project note".into(),
+            "c".into(),
+            "project".into(),
+            Some(project_id),
+        )
+        .unwrap();
+
+        // The folder (and the symlink target) disappear before the removal.
+        std::fs::remove_dir_all(&real).unwrap();
+        assert!(!project.exists());
+
+        let entry_id = get_history(app.state::<HistoryDbState>()).unwrap()[0]
+            .id
+            .clone();
+        delete_history_entry(
+            app.state::<HistoryDbState>(),
+            app.state::<NotesDbState>(),
+            entry_id,
+        )
+        .unwrap();
+
+        assert!(get_all_notes(app.state::<NotesDbState>()).unwrap().is_empty());
+    }
 }
