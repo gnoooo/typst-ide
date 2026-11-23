@@ -4,6 +4,11 @@
     "version": "1.8.1",
     "identifier": "io.github.gnoooo.typst-ide",
     "build": {
+        "beforeDevCommand": {
+            "script": "npm run build",
+            "cwd": "../../frontend",
+            "wait": true
+        },
         "beforeBuildCommand": {
             "script": "npm run build",
             "cwd": "../../frontend"
