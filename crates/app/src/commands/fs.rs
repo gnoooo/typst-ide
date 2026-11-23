@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use crate::i18n;
 use crate::portal;
 use crate::state::{HistoryDbState, ProjectRootState};
 use serde::Serialize;
@@ -82,18 +83,12 @@ pub(crate) fn ensure_project_dir_allowed<R: tauri::Runtime>(
     if is_granted(dir) {
         return Ok(());
     }
-    if portal::is_sandboxed() {
-        if is_sandbox_mount(dir) {
-            return Ok(());
-        }
-        return Err(format!(
-            "Dossier non autorisé : {}. Sélectionnez-le avec le sélecteur de dossiers.",
-            dir.display()
-        ));
+    if portal::is_sandboxed() && is_sandbox_mount(dir) {
+        return Ok(());
     }
-    Err(format!(
-        "Dossier non autorisé : {}. Sélectionnez-le avec le sélecteur de dossiers.",
-        dir.display()
+    Err(i18n::tf(
+        "backend.fs.dir_not_allowed",
+        &[("path", &dir.display().to_string())],
     ))
 }
 
@@ -114,7 +109,7 @@ pub fn assert_within(
     roots: &[&std::path::Path],
 ) -> Result<std::path::PathBuf, String> {
     if path.as_os_str().is_empty() {
-        return Err("Empty path".to_string());
+        return Err(i18n::t("backend.fs.empty_path"));
     }
 
     // `..` escapes are rejected up front: for a not-yet-existing target the
@@ -123,8 +118,9 @@ pub fn assert_within(
     // outside the roots when the caller creates/writes the path.
     if has_parent_dir(path) {
         let display = path.to_string_lossy().into_owned();
-        return Err(format!(
-            "Path '{display}' contains a parent-directory component"
+        return Err(i18n::tf(
+            "backend.fs.parent_dir_component",
+            &[("path", &display)],
         ));
     }
 
@@ -139,7 +135,7 @@ pub fn assert_within(
             }
         }
         let display = canonical.to_string_lossy().into_owned();
-        return Err(format!("Path '{display}' is outside the allowed roots"));
+        return Err(i18n::tf("backend.fs.outside_roots", &[("path", &display)]));
     }
 
     // The target does not exist yet (about to be created). Resolve the
@@ -164,7 +160,7 @@ pub fn assert_within(
         }
     }
     let display = path.to_string_lossy().into_owned();
-    Err(format!("Path '{display}' is outside the allowed roots"))
+    Err(i18n::tf("backend.fs.outside_roots", &[("path", &display)]))
 }
 
 /// Returns the project root anchored Rust-side by `set_project_root`, if any. The frontend never contributes a root:
@@ -235,7 +231,7 @@ pub(crate) fn check_in_roots<R: tauri::Runtime>(
 pub(crate) fn canonical_str(p: std::path::PathBuf) -> Result<String, String> {
     p.into_os_string()
         .into_string()
-        .map_err(|_| "Chemin non UTF-8".to_string())
+        .map_err(|_| i18n::t("backend.fs.path_not_utf8"))
 }
 
 fn path_components(name: &str) -> impl Iterator<Item = &str> {
@@ -246,14 +242,17 @@ fn path_components(name: &str) -> impl Iterator<Item = &str> {
 /// Mirrors the frontend `INVALID_NAME` regex but rejects `..` which the regex lets through.
 pub fn validate_name_segment(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." {
-        return Err(format!("Invalid name '{name}'"));
+        return Err(i18n::tf("backend.fs.invalid_name", &[("name", name)]));
     }
     if path_components(name).count() != 1 {
-        return Err(format!("Name '{name}' must not contain path separators"));
+        return Err(i18n::tf("backend.fs.name_separators", &[("name", name)]));
     }
     for c in name.chars() {
         if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\0') {
-            return Err(format!("Name '{name}' contains a forbidden character"));
+            return Err(i18n::tf(
+                "backend.fs.name_forbidden_char",
+                &[("name", name)],
+            ));
         }
     }
     Ok(())
@@ -264,7 +263,7 @@ pub fn validate_name_segment(name: &str) -> Result<(), String> {
 pub async fn open_folder_dialog() -> Option<String> {
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Sélectionner un dossier")
+            .set_title(i18n::t("backend.dialog.select_folder"))
             .pick_folder()
             .map(|p| p.to_string_lossy().into_owned())
     })
@@ -360,7 +359,7 @@ pub async fn open_project<R: tauri::Runtime + 'static>(
         typ_paths.into_iter().next()
     };
     let Some(typ_path) = typ_path else {
-        return Err("Aucun fichier .typ trouvé dans ce dossier.".to_string());
+        return Err(i18n::t("backend.project.no_typ_file"));
     };
 
     let content = std::fs::read_to_string(&typ_path).map_err(|e| e.to_string())?;
@@ -453,16 +452,30 @@ fn rename_no_overwrite(old: &Path, new: &Path) -> std::io::Result<()> {
             _ => false,
         };
         if !same_file {
+            // The user-facing message is localized at the `rename_file`
+            // command boundary (from the `AlreadyExists` kind), so the helper
+            // itself stays a plain English technical error.
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                format!(
-                    "Impossible de renommer : « {} » existe déjà.",
-                    new.display()
-                ),
+                format!("destination already exists: {}", new.display()),
             ));
         }
     }
     std::fs::rename(old, new)
+}
+
+/// Maps a `rename_no_overwrite` failure to the user-facing message: a
+/// destination collision is localized (the helper itself keeps a plain
+/// technical English message), every other IO error is passed through.
+fn rename_error_message(error: &std::io::Error, new_path: &Path) -> String {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        i18n::tf(
+            "backend.fs.rename_exists",
+            &[("path", &new_path.to_string_lossy())],
+        )
+    } else {
+        error.to_string()
+    }
 }
 
 #[tauri::command]
@@ -473,7 +486,7 @@ pub fn rename_file(
 ) -> Result<(), String> {
     let old_path = check_in_roots(&app, &old_path)?;
     let new_path = check_in_roots(&app, &new_path)?;
-    rename_no_overwrite(&old_path, &new_path).map_err(|e| e.to_string())
+    rename_no_overwrite(&old_path, &new_path).map_err(|e| rename_error_message(&e, &new_path))
 }
 
 #[derive(Serialize)]
@@ -492,7 +505,7 @@ pub struct FileEntry {
 pub fn list_directory(app: tauri::AppHandle, dir_path: String) -> Result<Vec<FileEntry>, String> {
     let root = check_in_roots(&app, &dir_path)?;
     if !root.is_dir() {
-        return Err("Le chemin n'est pas un dossier.".to_string());
+        return Err(i18n::t("backend.fs.not_a_directory"));
     }
     let mut entries = Vec::new();
     collect_entries(&root, &root, &mut entries)?;
@@ -820,14 +833,44 @@ mod tests {
         let err = super::rename_no_overwrite(&old, &new)
             .expect_err("an existing destination must never be replaced");
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        // The helper's own message stays a plain technical English string: the
+        // localized text is produced at the `rename_file` command boundary, so
+        // this test must not depend on the host/UI language.
         assert!(
-            err.to_string().contains("existe déjà"),
-            "the error must explain the collision, got: {err}"
+            !err.to_string().is_empty(),
+            "the error must explain the collision"
         );
         // Both files are untouched: no data loss.
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "target");
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "source");
         assert!(old.exists(), "the source must be left in place");
+    }
+
+    #[test]
+    fn rename_file_maps_the_collision_to_a_localized_message() {
+        let new = std::path::Path::new("/tmp/target.typ");
+        let collision = std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        );
+        let message = super::rename_error_message(&collision, new);
+        // Language-agnostic: both locales include the target path, and the
+        // message must not be the helper's internal English error anymore.
+        assert!(
+            message.contains("target.typ"),
+            "the localized message must name the destination, got: {message}"
+        );
+        assert!(
+            !message.starts_with("destination already exists"),
+            "the command must localize the helper error, got: {message}"
+        );
+
+        // Any other IO error keeps its technical (OS) message.
+        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied");
+        assert_eq!(
+            super::rename_error_message(&other, new),
+            "permission denied"
+        );
     }
 
     #[test]
@@ -1183,12 +1226,12 @@ pub async fn import_file_dialog(
 
     let files = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Importer des fichiers")
+            .set_title(i18n::t("backend.dialog.import_files"))
             .pick_files()
     })
     .await
     .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Aucun fichier sélectionné.".to_string())?;
+    .ok_or_else(|| i18n::t("backend.dialog.no_file_selected"))?;
 
     let mut imported = Vec::new();
     for src_path in &files {
@@ -1198,8 +1241,12 @@ pub async fn import_file_dialog(
             .to_string_lossy()
             .into_owned();
         let dest_path = unique_dest_path(&dest_pb, &name);
-        std::fs::copy(src_path, &dest_path)
-            .map_err(|e| format!("Impossible de copier {} : {}", name, e))?;
+        std::fs::copy(src_path, &dest_path).map_err(|e| {
+            i18n::tf(
+                "backend.fs.copy_failed",
+                &[("name", &name), ("error", &e.to_string())],
+            )
+        })?;
         imported.push(
             dest_path
                 .file_name()
@@ -1224,16 +1271,16 @@ pub async fn import_image_dialog(
 
     let file = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Choisir une image")
+            .set_title(i18n::t("backend.dialog.choose_image"))
             .add_filter(
-                "Images",
+                i18n::t("backend.dialog.images_filter"),
                 &["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico"],
             )
             .pick_file()
     })
     .await
     .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Aucune image sélectionnée.".to_string())?;
+    .ok_or_else(|| i18n::t("backend.dialog.no_image_selected"))?;
 
     let images_dir = project_pb.join("images");
     std::fs::create_dir_all(&images_dir).map_err(|e| e.to_string())?;
@@ -1246,7 +1293,12 @@ pub async fn import_image_dialog(
 
     let dest_path = unique_dest_path(&images_dir, &name);
 
-    std::fs::copy(&file, &dest_path).map_err(|e| format!("Impossible de copier {name} : {e}"))?;
+    std::fs::copy(&file, &dest_path).map_err(|e| {
+        i18n::tf(
+            "backend.fs.copy_failed",
+            &[("name", &name), ("error", &e.to_string())],
+        )
+    })?;
 
     Ok(dest_path
         .strip_prefix(&project_pb)
@@ -1263,12 +1315,12 @@ pub async fn import_image_dialog(
 pub async fn pick_files() -> Result<Vec<String>, String> {
     let files = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Sélectionner des fichiers")
+            .set_title(i18n::t("backend.dialog.select_files"))
             .pick_files()
     })
     .await
     .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Aucun fichier sélectionné.".to_string())?;
+    .ok_or_else(|| i18n::t("backend.dialog.no_file_selected"))?;
 
     for file in &files {
         register_granted_path(file);
@@ -1291,16 +1343,16 @@ pub async fn import_folder_dialog(
 
     let folder = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Importer un dossier")
+            .set_title(i18n::t("backend.dialog.import_folder"))
             .pick_folder()
     })
     .await
     .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Aucun dossier sélectionné.".to_string())?;
+    .ok_or_else(|| i18n::t("backend.dialog.no_folder_selected"))?;
 
     let name = folder
         .file_name()
-        .ok_or_else(|| "Nom de dossier invalide.".to_string())?
+        .ok_or_else(|| i18n::t("backend.fs.invalid_folder_name"))?
         .to_string_lossy()
         .into_owned();
     copy_dir_recursive(&folder, &dest_pb.join(&name))?;
@@ -1329,8 +1381,15 @@ fn canonical_destination(dest: &Path) -> Result<PathBuf, String> {
             break;
         }
     }
-    let mut canonical = std::fs::canonicalize(&ancestor)
-        .map_err(|e| format!("Impossible de lire {} : {e}", ancestor.display()))?;
+    let mut canonical = std::fs::canonicalize(&ancestor).map_err(|e| {
+        i18n::tf(
+            "backend.fs.read_failed",
+            &[
+                ("path", &ancestor.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
     for name in tail.into_iter().rev() {
         canonical.push(name);
     }
@@ -1350,14 +1409,18 @@ fn canonical_destination(dest: &Path) -> Result<PathBuf, String> {
 /// before anything is written: importing a folder into one of its own
 /// subfolders would otherwise copy the destination into itself forever.
 pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    let src = std::fs::canonicalize(src)
-        .map_err(|e| format!("Impossible de lire {} : {e}", src.display()))?;
+    let src = std::fs::canonicalize(src).map_err(|e| {
+        i18n::tf(
+            "backend.fs.read_failed",
+            &[
+                ("path", &src.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
     let dest = canonical_destination(dest)?;
     if dest == src || dest.starts_with(&src) {
-        return Err(
-            "Impossible de copier un dossier dans lui-même ou dans l'un de ses sous-dossiers."
-                .to_string(),
-        );
+        return Err(i18n::t("backend.fs.copy_into_itself"));
     }
     copy_dir_contents(&src, &dest)
 }
@@ -1395,20 +1458,24 @@ pub async fn replace_file(app: tauri::AppHandle, path: String) -> Result<String,
 
     let src = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Remplacer le fichier")
+            .set_title(i18n::t("backend.dialog.replace_file"))
             .pick_file()
     })
     .await
     .map_err(|e| e.to_string())?
-    .ok_or_else(|| "Aucun fichier sélectionné.".to_string())?;
+    .ok_or_else(|| i18n::t("backend.dialog.no_file_selected"))?;
 
     let name = src
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    std::fs::copy(&src, &dest_pb)
-        .map_err(|e| format!("Impossible de remplacer {} : {}", name, e))?;
+    std::fs::copy(&src, &dest_pb).map_err(|e| {
+        i18n::tf(
+            "backend.fs.replace_failed",
+            &[("name", &name), ("error", &e.to_string())],
+        )
+    })?;
     Ok(name)
 }
 
@@ -1465,7 +1532,7 @@ pub async fn reveal_in_file_manager(app: tauri::AppHandle, path: String) -> Resu
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
                 let _ = path;
-                return Err("Système d'exploitation non supporté.".to_string());
+                return Err(i18n::t("backend.fs.unsupported_os"));
             }
             Ok(())
         })
@@ -1487,7 +1554,7 @@ pub async fn save_data_image(
 
     const PREFIX: &str = "data:image/";
     if !data_url.starts_with(PREFIX) {
-        return Err("Format invalide: image data URL attendue".to_string());
+        return Err(i18n::t("backend.fs.invalid_data_url"));
     }
 
     // Validate the project root before doing any work. The path is then
@@ -1498,10 +1565,10 @@ pub async fn save_data_image(
     let remainder = &data_url[PREFIX.len()..];
     let (raw_ext, base64_payload) = remainder
         .split_once(";base64,")
-        .ok_or_else(|| "Format invalide: ';base64,' manquant".to_string())?;
+        .ok_or_else(|| i18n::t("backend.fs.missing_base64"))?;
 
     if raw_ext.trim().is_empty() {
-        return Err("Format invalide: extension image manquante".to_string());
+        return Err(i18n::t("backend.fs.missing_image_ext"));
     }
 
     let ext = match raw_ext.trim().to_ascii_lowercase().as_str() {
@@ -1520,7 +1587,7 @@ pub async fn save_data_image(
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(cleaned_b64)
-        .map_err(|e| format!("Base64 invalide: {e}"))?;
+        .map_err(|e| i18n::tf("backend.fs.invalid_base64", &[("error", &e.to_string())]))?;
 
     let images_dir = project_pb.join("images");
     std::fs::create_dir_all(&images_dir).map_err(|e| e.to_string())?;
@@ -1544,5 +1611,5 @@ pub async fn save_data_image(
         }
     }
 
-    Err("Impossible de créer un nom de fichier unique pour l'image".to_string())
+    Err(i18n::t("backend.fs.no_unique_image_name"))
 }

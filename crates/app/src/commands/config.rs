@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use base64::Engine as _;
 
 use super::templates::{templates_root, validate_template_name};
+use crate::i18n;
 use crate::state::{HistoryDbState, NotesDbState};
 use typst_ide_core::database::{
     history_db::{self, HistoryImport},
@@ -60,8 +61,8 @@ pub struct TemplateImportSummary {
 pub async fn export_config(payload: String) -> Result<Option<String>, String> {
     let path = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Exporter la configuration")
-            .add_filter("Configuration Typst IDE", &["json"])
+            .set_title(i18n::t("backend.config.export_title"))
+            .add_filter(i18n::t("backend.config.filter"), &["json"])
             .set_file_name("typst-ide-config.json")
             .save_file()
     })
@@ -93,8 +94,8 @@ fn write_export_file(path: &Path, payload: &str) -> Result<(), String> {
 pub async fn import_config() -> Result<Option<String>, String> {
     let path = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Importer la configuration")
-            .add_filter("Configuration Typst IDE", &["json"])
+            .set_title(i18n::t("backend.config.import_title"))
+            .add_filter(i18n::t("backend.config.filter"), &["json"])
             .pick_file()
     })
     .await
@@ -263,8 +264,13 @@ fn import_template_file(dir: &Path, rel: &str, file: &EncodedFile) -> Result<usi
         "utf8" => file.content.as_bytes().to_vec(),
         "base64" => base64::engine::general_purpose::STANDARD
             .decode(&file.content)
-            .map_err(|_| format!("Contenu base64 invalide pour '{rel}'"))?,
-        other => return Err(format!("Encodage inconnu '{other}' pour '{rel}'")),
+            .map_err(|_| i18n::tf("backend.templates.invalid_base64", &[("rel", rel)]))?,
+        other => {
+            return Err(i18n::tf(
+                "backend.templates.unknown_encoding",
+                &[("encoding", other), ("rel", rel)],
+            ));
+        }
     };
 
     if let Some(parent) = dest.parent() {
@@ -280,7 +286,7 @@ fn resolve_relative(dir: &Path, rel: &str) -> Result<PathBuf, String> {
     let mut dest = dir.to_path_buf();
     for segment in rel.split(['/', '\\']) {
         if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(format!("Chemin invalide dans le template : '{rel}'"));
+            return Err(i18n::tf("backend.templates.invalid_path", &[("rel", rel)]));
         }
         if Path::new(segment).components().count() != 1
             || !matches!(
@@ -288,7 +294,7 @@ fn resolve_relative(dir: &Path, rel: &str) -> Result<PathBuf, String> {
                 Some(Component::Normal(_))
             )
         {
-            return Err(format!("Chemin invalide dans le template : '{rel}'"));
+            return Err(i18n::tf("backend.templates.invalid_path", &[("rel", rel)]));
         }
         dest.push(segment);
     }

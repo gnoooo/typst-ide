@@ -22,25 +22,18 @@ fn load_fonts(db: &mut fontdb::Database) {
 /// Returns "fr" if the system locale is French, "en" otherwise.
 /// Reads the locale env vars (LANGUAGE > LC_ALL > LC_MESSAGES > LANG)
 /// LANGUAGE comes first because gettext gives it priority over LC_* for UI text.
+/// The resolution itself lives in [`crate::i18n`]: the backend uses the same
+/// default language for its native messages until the UI calls `set_language`.
 #[tauri::command]
 pub fn system_lang() -> &'static str {
-    lang_from_env(
-        std::env::var("LANGUAGE")
-            .ok()
-            .filter(|v| !v.trim().is_empty() && v.trim() != "C")
-            .or_else(|| {
-                ["LC_ALL", "LC_MESSAGES", "LANG"]
-                    .into_iter()
-                    .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-            }),
-    )
+    crate::i18n::system_lang()
 }
 
+/// Test-only wrapper around [`crate::i18n::lang_from_env`]: the app tests
+/// exercise the locale precedence through this historical entry point.
+#[cfg(test)]
 pub fn lang_from_env(val: Option<String>) -> &'static str {
-    match val.as_deref().map(str::trim) {
-        Some(v) if v.starts_with("fr") => "fr",
-        _ => "en",
-    }
+    crate::i18n::lang_from_env(val)
 }
 
 /// The system font family names, scanned once. `font_exists` and

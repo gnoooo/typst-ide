@@ -3,6 +3,7 @@
 use typst_ide_core::compiler::compile_to_pdf;
 
 use crate::commands::project_paths::compile_root;
+use crate::i18n;
 use crate::state::PdfExportPathState;
 use tauri::Manager;
 use tauri::Runtime;
@@ -15,8 +16,8 @@ use tauri::Runtime;
 pub async fn pick_pdf_path(app: tauri::AppHandle) -> Option<String> {
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Enregistrer en PDF")
-            .add_filter("PDF", &["pdf"])
+            .set_title(i18n::t("backend.export.save_pdf_title"))
+            .add_filter(i18n::t("backend.dialog.pdf_filter"), &["pdf"])
             .save_file()
             .map(|p| ensure_pdf_extension(&p.to_string_lossy()))
     })
@@ -85,10 +86,10 @@ pub async fn export_pdf<R: Runtime + 'static>(
         let anchor = state
             .0
             .lock()
-            .map_err(|_| "Export state poisoned".to_string())?;
-        anchor.clone().ok_or_else(|| {
-            "Aucune destination d'export : utilisez « Exporter le PDF sous… »".to_string()
-        })?
+            .map_err(|_| i18n::t("backend.export.state_poisoned"))?;
+        anchor
+            .clone()
+            .ok_or_else(|| i18n::t("backend.export.no_destination"))?
     };
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {

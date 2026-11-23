@@ -1,6 +1,7 @@
 // Preview commands: compile to HTML, invalidate cache, resolve clicks
 
 use crate::commands::project_paths::compile_root;
+use crate::i18n;
 use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
@@ -45,7 +46,7 @@ pub async fn render_preview<R: Runtime + 'static>(
     state.request_tx.send(request).map_err(|_| {
         vec![DiagnosticInfo {
             severity: "error".into(),
-            message: "Preview compile worker is not running".into(),
+            message: i18n::t("backend.preview.worker_not_running"),
             hints: vec![],
             line: None,
             column: None,
@@ -56,7 +57,7 @@ pub async fn render_preview<R: Runtime + 'static>(
     rx.await.map_err(|_| {
         vec![DiagnosticInfo {
             severity: "error".into(),
-            message: "Preview compile result was dropped".into(),
+            message: i18n::t("backend.preview.result_dropped"),
             hints: vec![],
             line: None,
             column: None,

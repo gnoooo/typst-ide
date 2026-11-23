@@ -19,12 +19,30 @@ export function getLang() {
   return currentLang
 }
 
+/**
+ * Tells the Rust side which language the UI resolved, so native dialogs and
+ * command error messages (toasts) use the same language as the interface.
+ * No-op outside Tauri (plain browser preview, tests).
+ * @param {string} lang
+ * @returns {Promise<void>}
+ */
+function notifyBackendLang(lang) {
+  if (typeof window === 'undefined' || !window.__TAURI__) return Promise.resolve()
+  try {
+    return Promise.resolve(window.__TAURI__.core.invoke('set_language', { lang })).catch(() => {})
+  } catch (_) {
+    return Promise.resolve()
+  }
+}
+
 export function setLang(lang) {
   if (!locales[lang]) return
   currentLang = lang
   localStorage.setItem('lang', lang)
   document.documentElement.lang = lang
   applyI18n()
+  // Fire-and-forget: subsequent backend messages must use the new language.
+  notifyBackendLang(lang)
 }
 
 function applyI18nToEl(el) {
@@ -68,5 +86,8 @@ export async function initI18n() {
     currentLang = locales[sys] ? sys : 'en'
   }
   document.documentElement.lang = currentLang
+  // Tell the backend before the UI starts issuing commands, so the first
+  // native dialog or error toast is already in the resolved language.
+  await notifyBackendLang(currentLang)
   applyI18n()
 }

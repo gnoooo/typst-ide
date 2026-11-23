@@ -1,5 +1,6 @@
 // Database commands: notes and history
 
+use crate::i18n;
 use crate::state::{HistoryDbState, NotesDbState};
 use typst_ide_core::database::{
     history_db::{self},
@@ -81,7 +82,7 @@ pub fn update_note(
         project_id.as_deref(),
     )
     .map_err(|e| match &e {
-        rusqlite::Error::QueryReturnedNoRows => "Note introuvable".to_string(),
+        rusqlite::Error::QueryReturnedNoRows => i18n::t("backend.notes.not_found"),
         _ => e.to_string(),
     })
 }
@@ -134,11 +135,11 @@ pub fn update_history_entry(
 ) -> Result<(), String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     history_db::update_history_entry(&conn, &id, &name, &path).map_err(|e| match &e {
-        rusqlite::Error::QueryReturnedNoRows => "Entrée d'historique introuvable".to_string(),
+        rusqlite::Error::QueryReturnedNoRows => i18n::t("backend.history.not_found"),
         rusqlite::Error::SqliteFailure(err, _)
             if err.code == rusqlite::ffi::ErrorCode::ConstraintViolation =>
         {
-            "Un projet avec ce chemin existe déjà dans l'historique".to_string()
+            i18n::t("backend.history.path_exists")
         }
         _ => e.to_string(),
     })

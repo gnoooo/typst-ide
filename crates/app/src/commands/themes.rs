@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use tauri::Manager;
 
+use crate::i18n;
+
 const MAX_THEME_BYTES: u64 = 1024 * 1024;
 const FORMAT_ID: &str = "typst-ide-color-scheme";
 const FORMAT_VERSION: u64 = 1;
@@ -63,22 +65,22 @@ pub(crate) fn themes_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// A theme file name must be one normal path component ending in `.json`.
 pub(crate) fn validate_theme_file(name: &str) -> Result<(), String> {
     if name.is_empty() || name == ".json" || name.len() > 200 {
-        return Err("Invalid theme name.".to_string());
+        return Err(i18n::t("backend.themes.invalid_name"));
     }
     if !name.ends_with(".json") {
-        return Err("Theme must be a .json file.".to_string());
+        return Err(i18n::t("backend.themes.must_be_json"));
     }
     if name
         .chars()
         .any(|c| c.is_control() || matches!(c, '/' | '\\'))
     {
-        return Err("Invalid theme name.".to_string());
+        return Err(i18n::t("backend.themes.invalid_name"));
     }
     let path = Path::new(name);
     if path.components().count() != 1
         || !matches!(path.components().next(), Some(Component::Normal(_)))
     {
-        return Err("Invalid theme name.".to_string());
+        return Err(i18n::t("backend.themes.invalid_name"));
     }
     Ok(())
 }
@@ -97,13 +99,19 @@ pub(crate) fn read_theme_at(root: &Path, file: &str) -> Result<Option<String>, S
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(format!("{}: is not a theme file.", path.display()));
+        return Err(i18n::tf(
+            "backend.themes.not_a_theme_file",
+            &[("path", &path.display().to_string())],
+        ));
     }
     if meta.len() > MAX_THEME_BYTES {
-        return Err(format!(
-            "{}: theme too large ({} octets, maximum {MAX_THEME_BYTES}).",
-            path.display(),
-            meta.len()
+        return Err(i18n::tf(
+            "backend.themes.too_large",
+            &[
+                ("path", &path.display().to_string()),
+                ("bytes", &meta.len().to_string()),
+                ("max", &MAX_THEME_BYTES.to_string()),
+            ],
         ));
     }
     std::fs::read_to_string(&path)
@@ -151,19 +159,23 @@ pub(crate) fn list_themes_at(root: &Path) -> Result<Vec<ThemeFile>, String> {
 pub(crate) fn write_theme_at(root: &Path, file: &str, payload: &str) -> Result<(), String> {
     let path = theme_path(root, file)?;
     if payload.len() as u64 > MAX_THEME_BYTES {
-        return Err(format!(
-            "Theme too large ({} octets, maximum {MAX_THEME_BYTES}).",
-            payload.len()
+        return Err(i18n::tf(
+            "backend.themes.too_large",
+            &[
+                ("path", &path.display().to_string()),
+                ("bytes", &payload.len().to_string()),
+                ("max", &MAX_THEME_BYTES.to_string()),
+            ],
         ));
     }
 
-    let doc: serde_json::Value =
-        serde_json::from_str(payload).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let doc: serde_json::Value = serde_json::from_str(payload)
+        .map_err(|e| i18n::tf("backend.themes.invalid_json", &[("error", &e.to_string())]))?;
     if doc.get("format").and_then(|v| v.as_str()) != Some(FORMAT_ID) {
-        return Err("Unknown theme format.".to_string());
+        return Err(i18n::t("backend.themes.unknown_format"));
     }
     if doc.get("formatVersion").and_then(|v| v.as_u64()) != Some(FORMAT_VERSION) {
-        return Err("Unsupported theme version.".to_string());
+        return Err(i18n::t("backend.themes.unsupported_version"));
     }
 
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;

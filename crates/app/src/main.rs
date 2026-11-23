@@ -3,6 +3,7 @@
 
 mod app_paths;
 mod commands;
+mod i18n;
 mod portal;
 mod state;
 
@@ -34,17 +35,20 @@ fn init_db_with_dialog(
     init: fn(&str) -> rusqlite::Result<rusqlite::Connection>,
 ) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> {
     let path_str = path.to_str().ok_or_else(|| {
-        format!(
-            "{label} database path is not valid UTF-8: {}",
-            path.display()
+        i18n::tf(
+            "backend.app.db_path_invalid",
+            &[("label", label), ("path", &path.display().to_string())],
         )
     })?;
     init(path_str).map_err(|e| {
-        let message = format!("Failed to initialise {label} database: {e}");
+        let message = i18n::tf(
+            "backend.app.db_init_failed",
+            &[("label", label), ("error", &e.to_string())],
+        );
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Typst IDE")
-            .set_description(&message)
+            .set_title(i18n::t("backend.app.title"))
+            .set_description(message.as_str())
             .show();
         message.into()
     })
@@ -67,17 +71,12 @@ fn main() {
     // the webview data directory) before the `setup` hook, so the legacy
     // directories must be copied here, before the builder starts.
     if let Err(error) = app_paths::migrate_legacy_data() {
-        let message = format!(
-            "Typst IDE could not migrate its data to the new application identifier.\n\n\
-             {error}\n\n\
-             Your old data has not been modified. Fix the problem (disk space, permissions) \
-             and relaunch, or copy the old folders manually (see the release notes)."
-        );
+        let message = i18n::tf("backend.app.migration_failed", &[("error", &error)]);
         eprintln!("{message}");
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Typst IDE")
-            .set_description(&message)
+            .set_title(i18n::t("backend.app.title"))
+            .set_description(message.as_str())
             .show();
         std::process::exit(1);
     }
@@ -90,11 +89,13 @@ fn main() {
             std::fs::create_dir_all(&data_dir)?;
 
             let note_db_path = data_dir.join("notes.db");
-            let note_conn = init_db_with_dialog("notes", &note_db_path, notes_db::init_db)?;
+            let notes_label = i18n::t("backend.app.notes_db_label");
+            let note_conn = init_db_with_dialog(&notes_label, &note_db_path, notes_db::init_db)?;
 
             let history_db_path = data_dir.join("history.db");
+            let history_label = i18n::t("backend.app.history_db_label");
             let history_conn =
-                init_db_with_dialog("history", &history_db_path, history_db::init_db)?;
+                init_db_with_dialog(&history_label, &history_db_path, history_db::init_db)?;
 
             // Notes used to be linked by a hash of the path string exactly as
             // the frontend sent it, so the same folder reached through a
@@ -145,7 +146,7 @@ fn main() {
                     "tutorial",
                     tauri::WebviewUrl::App("tutorial.html".into()),
                 )
-                .title("Typst IDE")
+                .title(i18n::t("backend.app.title"))
                 .inner_size(980.0, 700.0)
                 .min_inner_size(640.0, 480.0)
                 .build();
@@ -218,6 +219,7 @@ fn main() {
             export::export_pdf,
             misc::set_webview_zoom,
             misc::system_lang,
+            i18n::set_language,
             misc::font_exists,
             misc::suggest_font,
             templates::get_templates_dir,
