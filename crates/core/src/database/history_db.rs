@@ -1,4 +1,5 @@
 use rusqlite::{Connection, Error, OptionalExtension, Result};
+use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,7 +17,69 @@ pub fn init_db(path: &str) -> Result<Connection> {
         [],
     )?;
     migrate_granted_column(&conn)?;
+    grant_legacy_entries_once(&conn)?;
     Ok(conn)
+}
+
+/// `PRAGMA user_version` once [`grant_legacy_entries_once`] has run.
+const LEGACY_GRANT_VERSION: i64 = 1;
+
+/// Grants, once per database, the entries recorded before the `granted`
+/// column existed, within the limits those versions already enforced.
+///
+/// Older versions accepted any project folder inside the user's home
+/// directory (outside Flatpak), and only added a history entry after the
+/// project was opened or created. Leaving all of them at `granted = 0` made
+/// every recent project, and the project reopened at startup, refused after
+/// the upgrade. Only entries strictly inside the home directory are granted,
+/// so nothing becomes reachable that the previous version did not already
+/// allow; the others keep the "pick it again" flow. Entries added afterwards
+/// (config import, typed paths) keep the strict rule: the marker stops this
+/// from running again.
+fn grant_legacy_entries_once(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version >= LEGACY_GRANT_VERSION {
+        return Ok(());
+    }
+    if let Some(home) = home_dir() {
+        let paths: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT path FROM history WHERE granted = 0")?;
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<_>>>()?
+        };
+        for path in paths {
+            if is_strictly_inside(Path::new(&path), &home) {
+                conn.execute("UPDATE history SET granted = 1 WHERE path = ?1", [&path])?;
+            }
+        }
+    }
+    conn.pragma_update(None, "user_version", LEGACY_GRANT_VERSION)?;
+    Ok(())
+}
+
+/// The user's home directory, canonicalized when possible.
+fn home_dir() -> Option<PathBuf> {
+    #[allow(deprecated)] // fixed on every platform since Rust 1.86
+    let home = std::env::home_dir()?;
+    Some(std::fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Whether `path` lies inside `home` (and is not `home` itself). A missing
+/// path is compared as written, like the previous versions did, but never
+/// when it contains `..`.
+fn is_strictly_inside(path: &Path, home: &Path) -> bool {
+    let resolved = match std::fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(_) => {
+            if !path.is_absolute()
+                || path.components().any(|c| matches!(c, Component::ParentDir))
+            {
+                return false;
+            }
+            path.to_path_buf()
+        }
+    };
+    resolved != home && resolved.starts_with(home)
 }
 
 /// Adds the `granted` column to databases created before it existed.
@@ -176,6 +239,54 @@ mod tests {
     use rusqlite::Connection;
     use std::thread::sleep;
     use std::time::Duration;
+
+    #[test]
+    fn upgrade_grants_legacy_entries_inside_home_once() {
+        let home = home_dir().expect("a home directory");
+        let inside = home.join(".typst-ide-test-missing").join("old");
+        let inside = inside.to_str().unwrap().to_string();
+        let home_str = home.to_str().unwrap().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let path = path.to_str().unwrap();
+        {
+            // Layout of the versions before the `granted` column.
+            let conn = Connection::open(path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE history (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    created_at DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DEFAULT CURRENT_TIMESTAMP
+                );",
+            )
+            .unwrap();
+            for (id, p) in [("1", inside.as_str()), ("2", home_str.as_str()), ("3", "/opt/outside")] {
+                conn.execute(
+                    "INSERT INTO history (id, name, path) VALUES (?1, 'p', ?2)",
+                    [id, p],
+                )
+                .unwrap();
+            }
+            let escape = format!("{home_str}/../escape");
+            conn.execute("INSERT INTO history (id, name, path) VALUES ('4', 'p', ?1)", [&escape])
+                .unwrap();
+        }
+
+        let conn = init_db(path).unwrap();
+        assert_eq!(
+            get_granted_paths(&conn).unwrap(),
+            vec![inside.clone()],
+            "only legacy entries strictly inside home are granted"
+        );
+
+        // Entries added after the upgrade keep the strict rule across restarts.
+        add_entry(&conn, "typed", &format!("{home_str}/typed"), false).unwrap();
+        drop(conn);
+        let conn = init_db(path).unwrap();
+        assert_eq!(get_granted_paths(&conn).unwrap(), vec![inside]);
+    }
 
     fn fresh_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -369,8 +480,9 @@ mod tests {
         let conn = init_db(&path.to_string_lossy()).unwrap();
         let history = get_history(&conn).unwrap();
         assert_eq!(history.len(), 1);
-        // Legacy rows are NOT granted: their path was never recorded as picked,
-        // so the user must pick it again once (the history relocate flow).
+        // A legacy row outside the home directory is NOT granted: the previous
+        // version did not allow it either, so the user picks it again once
+        // (the history relocate flow).
         assert!(!history[0].granted);
         assert!(get_granted_paths(&conn).unwrap().is_empty());
     }
