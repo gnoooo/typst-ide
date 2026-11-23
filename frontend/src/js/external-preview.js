@@ -31,6 +31,10 @@ export function isExternalPreviewActive() {
  *  Actions forwarded from the preview window's toolbar (compile / save PDF).
  */
 export function initExternalPreview(onStateChange, handlers = {}) {
+    // Store the callback: every mode change (toggle, preview window ready after
+    // a load/reload, window closed, layout re-adopted on startup) must notify
+    // the main window so it can re-render the new target with a full payload.
+    _onStateChange = onStateChange ?? null;
     _handlers = handlers;
     const event = window.__TAURI__?.event;
     if (!event) return;

@@ -427,12 +427,20 @@ async function _runCompile() {
 }
 
 /**
+ * Bumped by `showPreviewError`. A successful payload queued *before* an error
+ * must not clear it when it finally renders (the preview window receives
+ * updates without awaiting the previous render).
+ */
+let _errorVersion = 0;
+
+/**
  * Shows an error message in the preview panel
  * @param {HTMLElement} preview
  * @param {HTMLIFrameElement} frame
  * @param {string} message
  */
 export function showPreviewError(preview, frame, message) {
+    _errorVersion++;
     frame.style.display = 'none';
     preview.querySelector('.error')?.remove();
     const div = document.createElement('div');
@@ -666,12 +674,25 @@ async function handleRegionClick(page, x, y) {
 }
 
 /**
+ * Serializes `renderUpdate` calls.
+ *
+ * The external preview window receives `preview:update` events without awaiting
+ * the previous render (`preview-window.js`), and the DOM update is chunked (it
+ * yields to the event loop every ~8 ms). Two overlapping updates could then
+ * interleave: a full first load racing a diff payload made the diff win the
+ * iframe navigation, leaving the fresh window with only the changed pages; the
+ * next diff payload then rebuilt the body from an empty page list and blanked
+ * the preview. Queueing keeps the payload order and makes the last one win.
+ */
+let _renderQueue = Promise.resolve();
+
+/**
  * Renders compiled pages into a preview frame. Shared by the embedded panel
  * and the external preview window.
  *
  * First load builds a full document and loads it via a Blob URL; subsequent
  * updates are applied incrementally (only pages whose hash changed), preserving
- * scroll position.
+ * scroll position. Updates are serialized per window (see `_renderQueue`).
  *
  * @param {HTMLIFrameElement} frame
  * @param {HTMLElement} preview  scrolling container
@@ -681,10 +702,24 @@ async function handleRegionClick(page, x, y) {
  * @param {boolean} [opts.autoFit=true]
  * @param {function} [opts.onZoomChange]
  * @param {function} [opts.onClickRegion] (page, x, y) => void
+ * @returns {Promise<void>} resolves once this payload was rendered
  */
-export async function renderUpdate(frame, preview, pageHashes, changedPages, opts = {}) {
+export function renderUpdate(frame, preview, pageHashes, changedPages, opts = {}) {
+    // Capture the error state at request time: a queued payload must not hide
+    // an error reported after it was queued.
+    const errorVersion = _errorVersion;
+    const run = _renderQueue.then(() =>
+        _renderUpdate(frame, preview, pageHashes, changedPages, opts, errorVersion));
+    // A failed render must not block the following ones forever.
+    _renderQueue = run.then(() => undefined, () => undefined);
+    return run;
+}
+
+async function _renderUpdate(frame, preview, pageHashes, changedPages, opts, errorVersion) {
     const { jumpPos = null, autoFit = true, onZoomChange, onClickRegion } = opts;
-    clearPreviewError(preview, frame);
+    // Do not hide an error that was reported after this payload was queued:
+    // only a render that saw the error-free state may clear it.
+    if (errorVersion === _errorVersion) clearPreviewError(preview, frame);
 
     if (_frameInitialized && frame.contentDocument?.body) {
         // ## Incremental update ##########################################

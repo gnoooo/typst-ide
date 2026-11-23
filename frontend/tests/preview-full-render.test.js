@@ -29,6 +29,8 @@ let emit;
 let preview;
 let external;
 let renderCalls;
+/** Tauri event listeners registered by the module under test, by event name. */
+let listeners;
 
 function installDom() {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
@@ -179,5 +181,150 @@ describe('preview full-render flag', () => {
 
     await waitForCompiles(2);
     expect(renderCalls()[1].full).toBe(true);
+  });
+});
+
+/**
+ * Sets up the DOM/IPC mocks and imports fresh module instances, capturing the
+ * Tauri event listeners so tests can simulate events emitted by the preview
+ * window. Unlike `setup()`, the external preview mode is left OFF: each test
+ * turns it on explicitly through `setExternalPreview`.
+ */
+async function setupEventBridge() {
+  installDom();
+  invoke = vi.fn(async (cmd) => {
+    if (cmd === 'render_preview') return RESULT;
+    if (cmd === 'ensure_preview_window') return true;
+    if (cmd === 'preview_window_status') return false;
+    return null;
+  });
+  emit = vi.fn(async () => {});
+  listeners = {};
+  dom.window.__TAURI__ = {
+    core: { invoke },
+    event: {
+      emit,
+      listen: vi.fn(async (name, cb) => {
+        listeners[name] = cb;
+        return () => {};
+      }),
+    },
+  };
+
+  vi.resetModules();
+  external = await import('../src/js/external-preview.js');
+  preview = await import('../src/js/preview.js');
+
+  renderCalls = () =>
+    invoke.mock.calls
+      .filter(([cmd]) => cmd === 'render_preview')
+      .map(([, args]) => args);
+}
+
+describe('external preview mode requests a full render', () => {
+  it('notifies the state-change callback on toggle, ready and close', async () => {
+    await setupEventBridge();
+    const onStateChange = vi.fn();
+    external.initExternalPreview(onStateChange);
+
+    await external.setExternalPreview(true);
+    expect(onStateChange).toHaveBeenLastCalledWith(true);
+
+    // A preview window load/reload announces readiness. Its DOM starts empty,
+    // so the main window must be told to render every page again.
+    listeners['preview:ready']({});
+    expect(onStateChange).toHaveBeenCalledTimes(2);
+    expect(onStateChange).toHaveBeenLastCalledWith(true);
+
+    // Closing the window restores the embedded pane, which missed every update
+    // emitted while the external window was the render target.
+    listeners['preview-window-closed']({});
+    expect(onStateChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('sends every page again when the preview window signals ready', async () => {
+    await setupEventBridge();
+    // Same wiring as main.js: a render-target change refreshes it fully.
+    external.initExternalPreview(() => preview.forceCompile({ full: true }));
+    await external.setExternalPreview(true);
+
+    startPreview();
+    await waitForCompiles(1);
+    expect(renderCalls()[0].full).toBe(true);
+
+    // Simulate a reload of the preview window (Ctrl+R): its DOM is empty.
+    listeners['preview:ready']({});
+    await waitForCompiles(2);
+    expect(renderCalls()[1].full).toBe(true);
+  });
+});
+
+describe('preview renders are serialized', () => {
+  /**
+   * Installs a DOM + IPC mock and imports a fresh preview.js, returning an
+   * iframe attached to the document (its `contentDocument.body` must exist for
+   * the incremental path) plus the URL stubs.
+   */
+  async function setupRenderHarness() {
+    installDom();
+    dom.window.__TAURI__ = {
+      core: { invoke: vi.fn(async () => RESULT) },
+      event: { emit: vi.fn(async () => {}), listen: vi.fn(async () => () => {}) },
+    };
+    // jsdom does not load iframe URLs: the test dispatches the load event
+    // itself. `loadHtml` also schedules a rAF on load.
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 0; };
+    const createObjectURL = vi.fn(() => 'blob:preview-test');
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+
+    vi.resetModules();
+    preview = await import('../src/js/preview.js');
+
+    const frame = document.createElement('iframe');
+    const previewEl = document.createElement('div');
+    document.body.append(frame, previewEl);
+
+    return {
+      frame,
+      previewEl,
+      createObjectURL,
+      restore: () => {
+        URL.createObjectURL = originalCreate;
+        URL.revokeObjectURL = originalRevoke;
+        delete globalThis.requestAnimationFrame;
+      },
+    };
+  }
+
+  it('does not let a second payload start a second iframe navigation', async () => {
+    const { frame, previewEl, createObjectURL, restore } = await setupRenderHarness();
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+      const page = { index: 0, svg: RESULT.pages[0].svg, hash: RESULT.pages[0].hash };
+      const first = preview.renderUpdate(frame, previewEl, [page.hash], [page]);
+      // A second payload arrives while the first iframe load is still pending
+      // (e.g. a diff compile right after the preview window reloaded). Without
+      // serialization it would navigate the iframe again and the diff could
+      // replace the full payload, leaving the fresh window blank/partial.
+      const second = preview.renderUpdate(frame, previewEl, [page.hash], [page]);
+
+      // Let the queued first render reach `loadHtml` and register its listener.
+      await tick();
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+      // Finish the first navigation; only then may the second payload run.
+      frame.dispatchEvent(new dom.window.Event('load'));
+      await first;
+      await tick();
+      // jsdom cannot load blob URLs, so the second render may start another
+      // navigation: complete it too.
+      frame.dispatchEvent(new dom.window.Event('load'));
+      await second;
+    } finally {
+      restore();
+    }
   });
 });
