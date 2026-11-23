@@ -10,9 +10,10 @@ use typst_ide_core::compiler::{DiagnosticInfo, PreviewResult, compile_to_preview
 pub struct NotesDbState(pub Mutex<rusqlite::Connection>);
 pub struct HistoryDbState(pub Mutex<rusqlite::Connection>);
 
-/// The real project root, anchored Rust-side by `open_project` / `create_project`
-/// (after their native-dialog validation). The frontend's copy is never trusted:
-/// the FS sandbox roots are built from this state, not from invoke arguments.
+/// The real project root, anchored Rust-side by `activate_project` (after the
+/// frontend flushed the previous project and the picker grant was re-checked).
+/// The frontend's copy is never trusted: the FS sandbox roots are built from
+/// this state, not from invoke arguments.
 pub struct ProjectRootState(pub Mutex<Option<std::path::PathBuf>>);
 
 /// PDF export destination, anchored Rust-side by `pick_pdf_path` (native save

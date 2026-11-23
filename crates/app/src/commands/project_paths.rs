@@ -11,8 +11,9 @@ use tauri::Manager;
 
 /// Returns the directory the Typst world is rooted at.
 ///
-/// The Rust-anchored project root (set by `open_project` / `create_project`)
-/// wins when a project is open. Otherwise the app data directory is used; it is
+/// The Rust-anchored project root (set by `activate_project` after the
+/// previous project's autosave was flushed) wins when a project is open.
+/// Otherwise the app data directory is used; it is
 /// created on demand so the world can always read from it. If Tauri cannot
 /// resolve the app data directory (e.g. no home directory), the system temp
 /// directory is used as a last resort.

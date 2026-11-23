@@ -156,4 +156,109 @@ describe('project-less draft persistence', () => {
         await vi.advanceTimersByTimeAsync(800);
         expect(invoke).toHaveBeenCalledWith('save_file', { path: '/proj-new/main.typ', content: 'after failed switch' });
     });
+
+    it('aborts the switch when the old project autosave fails, and keeps the edits for a retry', async () => {
+        const project = await freshProject();
+        invoke.mockImplementation(async (cmd) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'open_project') return { name: 'old', path: '/proj-old', typ_file: 'main.typ', content: 'old content' };
+            if (cmd === 'activate_project') return undefined;
+            return undefined;
+        });
+        await project.openProject(vi.fn());
+        invoke.mockClear();
+
+        // Type, then try to switch before the debounce fired. The save fails
+        // (disk full, revoked grant, ...): the backend root must not move while
+        // the old project still has unwritten content.
+        project.scheduleAutosave(() => 'precious edits');
+        invoke.mockImplementation(async (cmd) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'open_project') return { name: 'new', path: '/proj-new', typ_file: 'main.typ', content: 'new content' };
+            if (cmd === 'activate_project') return undefined;
+            if (cmd === 'save_file') throw 'disk full';
+            return undefined;
+        });
+
+        const secondEditor = vi.fn();
+        await project.openProject(secondEditor);
+
+        expect(invoke).not.toHaveBeenCalledWith('activate_project', expect.anything());
+        expect(secondEditor).not.toHaveBeenCalled();
+        expect(project.getCurrentProject().path).toBe('/proj-old');
+
+        // The failed content is retried on the next flush (pagehide, next
+        // switch) instead of being silently dropped.
+        invoke.mockImplementation(async () => undefined);
+        invoke.mockClear();
+        expect(await project.flushPendingSave()).toBe(true);
+        expect(invoke).toHaveBeenCalledWith('save_file', {
+            path: '/proj-old/main.typ',
+            content: 'precious edits',
+        });
+    });
+
+    it('aborts the switch and keeps the scratch draft when its flush fails', async () => {
+        const showToast = vi.fn();
+        vi.doMock('../src/js/toast.js', () => ({ showToast }));
+        const project = await freshProject();
+        project.scheduleAutosave('scratch text');
+        invoke.mockImplementation(async (cmd) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'open_project') return { name: 'p', path: '/proj', typ_file: 'main.typ', content: 'proj content' };
+            if (cmd === 'activate_project') return undefined;
+            if (cmd === 'save_file') throw 'app-data unwritable';
+            return undefined;
+        });
+
+        const editor = vi.fn();
+        await project.openProject(editor);
+
+        expect(invoke).not.toHaveBeenCalledWith('activate_project', expect.anything());
+        expect(editor).not.toHaveBeenCalled();
+        expect(project.getCurrentProject()).toBeNull();
+        // The draft is the only copy of the scratch text: it must not be cleared.
+        expect(invoke).not.toHaveBeenCalledWith('save_file', { path: DRAFT_PATH, content: '' });
+        // The refusal is explained (the draft autosave itself stays silent).
+        expect(showToast).toHaveBeenCalledWith('error', 'project.save_error');
+        vi.doUnmock('../src/js/toast.js');
+    });
+
+    it('waits for a save already in flight before switching roots', async () => {
+        const project = await freshProject();
+        const events = [];
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        invoke.mockImplementation(async (cmd, args) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'open_project') return { name: 'old', path: '/proj-old', typ_file: 'main.typ', content: 'old content' };
+            if (cmd === 'activate_project') { events.push('activate'); return undefined; }
+            if (cmd === 'save_file') {
+                // Only the autosave of the typed text is gated: the draft
+                // clearing write of the first open must not block.
+                if (args?.content === 'typed') {
+                    events.push('save:start');
+                    await gate;
+                    events.push('save:end');
+                }
+            }
+            return undefined;
+        });
+        await project.openProject(vi.fn());
+        events.length = 0;
+
+        // The debounce fires just before the user switches: the write is in
+        // flight when the new project is opened.
+        project.scheduleAutosave(() => 'typed');
+        await vi.advanceTimersByTimeAsync(800);
+        expect(events).toEqual(['save:start']);
+
+        const switched = project.openProject(vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(events).toEqual(['save:start']); // root not switched yet
+
+        release();
+        await switched;
+        expect(events).toEqual(['save:start', 'save:end', 'activate']);
+    });
 });

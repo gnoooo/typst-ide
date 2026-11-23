@@ -42,6 +42,33 @@ fn has_parent_dir(path: &std::path::Path) -> bool {
         .any(|component| matches!(component, std::path::Component::ParentDir))
 }
 
+/// Canonical form of `path`, which may not exist yet.
+///
+/// `std::fs::canonicalize` fails on a missing path, but the sandbox checks
+/// must also validate a folder the caller is about to create (or a not yet
+/// created leaf). The deepest existing ancestor is therefore canonicalized
+/// (symlinks resolved) and the missing tail is re-appended. Returns `None`
+/// when no ancestor can be resolved: an unverifiable path is never trusted.
+fn canonical_or_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return Some(canonical);
+    }
+    let mut ancestor = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !ancestor.exists() {
+        let name = ancestor.file_name()?.to_os_string();
+        tail.push(name);
+        if !ancestor.pop() {
+            return None;
+        }
+    }
+    let mut canonical = std::fs::canonicalize(&ancestor).ok()?;
+    for name in tail.into_iter().rev() {
+        canonical.push(name);
+    }
+    Some(canonical)
+}
+
 /// Whether `path` was user-picked (or lives inside a user-picked folder).
 pub(crate) fn is_granted(path: &std::path::Path) -> bool {
     // `..` must never be accepted, even when the lexical result happens to
@@ -53,7 +80,14 @@ pub(crate) fn is_granted(path: &std::path::Path) -> bool {
     let Some(paths) = granted_paths() else {
         return false;
     };
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // A path that does not exist yet must not be compared as raw text: a
+    // symlink component inside the granted folder (e.g. `picked/lien ->
+    // /elsewhere`, then `picked/lien/new`) would make a path the OS resolves
+    // outside look granted, and `create_project`/`activate_project` would then
+    // create and anchor a folder outside the picker grant.
+    let Some(canonical) = canonical_or_existing_ancestor(path) else {
+        return false;
+    };
     paths
         .iter()
         .any(|granted| canonical == *granted || canonical.starts_with(granted))
@@ -145,17 +179,12 @@ pub fn assert_within(
     // The returned path is the canonical ancestor plus the remaining
     // components, so callers can safely use it as the real write target
     // (the leaf would otherwise be silently dropped).
-    let mut ancestor = path.to_path_buf();
-    while !ancestor.exists() && ancestor.pop() {}
-    if let Ok(canonical) = std::fs::canonicalize(&ancestor) {
+    if let Some(resolved) = canonical_or_existing_ancestor(path) {
         for root in roots {
             if let Ok(canon_root) = std::fs::canonicalize(root)
-                && canonical.starts_with(&canon_root)
+                && resolved.starts_with(&canon_root)
             {
-                let tail = path
-                    .strip_prefix(&ancestor)
-                    .unwrap_or(std::path::Path::new(""));
-                return Ok(canonical.join(tail));
+                return Ok(resolved);
             }
         }
     }
@@ -388,8 +417,8 @@ pub async fn open_project<R: tauri::Runtime + 'static>(
 /// The grant check is re-run so a forged invoke cannot anchor an arbitrary
 /// folder without a picker grant (or a history re-grant).
 #[tauri::command]
-pub async fn activate_project(
-    app: tauri::AppHandle,
+pub async fn activate_project<R: tauri::Runtime + 'static>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, HistoryDbState>,
     dir_path: String,
 ) -> Result<(), String> {
@@ -593,6 +622,9 @@ mod tests {
             .manage(crate::state::PdfExportPathState(std::sync::Mutex::new(
                 None,
             )))
+            .manage(crate::state::HistoryDbState(std::sync::Mutex::new(
+                typst_ide_core::database::history_db::init_db(":memory:").unwrap(),
+            )))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap()
     }
@@ -720,6 +752,61 @@ mod tests {
         assert!(!super::is_granted(&picked.join("sub/../x")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn is_granted_resolves_a_missing_tail_instead_of_comparing_raw_text() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path().join("picked");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(picked.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, picked.join("escape")).unwrap();
+        // A symlink that stays inside the grant must keep working.
+        symlink(picked.join("sub"), picked.join("alias")).unwrap();
+        super::register_granted_path(&picked);
+
+        // `picked/escape/new` does not exist, so the old raw-text fallback
+        // compared the lexical path and accepted it, while the OS resolves it
+        // to `outside/new`: create_project would have created a folder outside
+        // the grant and activate_project anchored it.
+        assert!(!super::is_granted(&picked.join("escape")));
+        assert!(!super::is_granted(&picked.join("escape/new")));
+        assert!(!super::is_granted(&picked.join("escape/new/project")));
+
+        // The same path through a symlink pointing inside the grant is fine.
+        assert!(super::is_granted(&picked.join("alias/new")));
+        // And so is a plain not-yet-created folder under the grant.
+        assert!(super::is_granted(&picked.join("new/project")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpicked_folder_below_a_granted_symlink_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        // The same escape, checked at the command gate: `ensure_project_dir_allowed`
+        // must not accept a folder that only looks granted lexically.
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path().join("picked");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&picked).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, picked.join("escape")).unwrap();
+        super::register_granted_path(&picked);
+
+        assert!(
+            super::ensure_project_dir_allowed(app.handle(), &picked.join("escape/new")).is_err(),
+            "a folder resolved outside the picker grant must be rejected"
+        );
+        assert!(
+            super::ensure_project_dir_allowed(app.handle(), &picked.join("new")).is_ok(),
+            "a not-yet-created folder inside the grant must still be accepted"
+        );
+    }
+
     // -----------------------------------------------------------
     // Project directory grants (Flatpak portal model)
     // -----------------------------------------------------------
@@ -785,6 +872,47 @@ mod tests {
         assert_eq!(
             typst_ide_core::database::history_db::get_granted_paths(&conn).unwrap(),
             vec![project_str]
+        );
+    }
+
+    #[test]
+    fn open_project_does_not_anchor_the_new_root_before_activation() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("main.typ"), "other content").unwrap();
+
+        super::register_granted_path(&other);
+        super::set_project_root(app.handle(), &current);
+        let anchored = super::anchored_project_root(app.handle());
+
+        // A successful open must still leave the previous project anchored: the
+        // frontend flushes the old autosave before calling `activate_project`.
+        let info = tauri::async_runtime::block_on(super::open_project(
+            app.handle().clone(),
+            other.to_string_lossy().into_owned(),
+        ))
+        .expect("a folder with a .typ file must open");
+        assert_eq!(info.content, "other content");
+        assert_eq!(
+            super::anchored_project_root(app.handle()),
+            anchored,
+            "open_project must not switch the sandbox root: activate_project does"
+        );
+
+        // Only the activation anchors the new root.
+        tauri::async_runtime::block_on(super::activate_project(
+            app.handle().clone(),
+            app.state::<crate::state::HistoryDbState>(),
+            info.path.clone(),
+        ))
+        .expect("the opened folder is picker-granted");
+        assert_eq!(
+            super::anchored_project_root(app.handle()),
+            Some(std::fs::canonicalize(&other).unwrap())
         );
     }
 
@@ -1000,6 +1128,38 @@ mod tests {
         assert_eq!(
             super::unique_dest_path(dir.path(), "assets"),
             dir.path().join("assets (1)")
+        );
+    }
+
+    #[test]
+    fn importing_a_folder_never_merges_into_an_existing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest_dir = dir.path().join("project");
+        let src = dir.path().join("imported");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.typ"), "imported").unwrap();
+
+        // The project already has a folder with the imported name and its own
+        // content: merging would silently overwrite `main.typ`.
+        std::fs::create_dir_all(dest_dir.join("imported")).unwrap();
+        std::fs::write(dest_dir.join("imported/main.typ"), "project").unwrap();
+
+        let name = super::copy_folder_into(&dest_dir, &src).unwrap();
+        assert_eq!(name, "imported (1)");
+        assert_eq!(
+            std::fs::read_to_string(dest_dir.join("imported/main.typ")).unwrap(),
+            "project",
+            "the project's folder must be left untouched"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest_dir.join("imported (1)/main.typ")).unwrap(),
+            "imported"
+        );
+
+        // Importing the same folder again keeps adding numbered copies.
+        assert_eq!(
+            super::copy_folder_into(&dest_dir, &src).unwrap(),
+            "imported (2)"
         );
     }
 
@@ -1333,7 +1493,9 @@ pub async fn pick_files() -> Result<Vec<String>, String> {
 }
 
 /// Opens a native folder picker and copies the selected folder (keeping its
-/// name) into `dest_dir`. Returns the name of the imported folder.
+/// name) into `dest_dir`. Returns the name of the imported folder, suffixed
+/// when an entry with that name already exists (the folder is never merged
+/// into or copied over an existing one).
 #[tauri::command]
 pub async fn import_folder_dialog(
     app: tauri::AppHandle,
@@ -1350,13 +1512,27 @@ pub async fn import_folder_dialog(
     .map_err(|e| e.to_string())?
     .ok_or_else(|| i18n::t("backend.dialog.no_folder_selected"))?;
 
+    copy_folder_into(&dest_pb, &folder)
+}
+
+/// Copies `folder` into `dest_dir` and returns the name it was copied under.
+///
+/// Never merges into an existing folder: `copy_dir_contents` overwrites every
+/// file it finds under the same name, so an existing destination would lose
+/// the project's version. `unique_dest_path` adds a numeric suffix instead.
+fn copy_folder_into(dest_dir: &Path, folder: &Path) -> Result<String, String> {
     let name = folder
         .file_name()
         .ok_or_else(|| i18n::t("backend.fs.invalid_folder_name"))?
         .to_string_lossy()
         .into_owned();
-    copy_dir_recursive(&folder, &dest_pb.join(&name))?;
-    Ok(name)
+    let dest = unique_dest_path(dest_dir, &name);
+    copy_dir_recursive(folder, &dest)?;
+    Ok(dest
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// Canonical form of a destination that may not exist yet.

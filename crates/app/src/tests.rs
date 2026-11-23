@@ -501,6 +501,45 @@ fn granted_folder_accepts_nested_paths_only() {
     assert!(!crate::commands::fs::is_granted(&other));
 }
 
+// `activate_project` is the only command that moves the Rust anchor. It must
+// refuse a folder the user never picked and, on success, record it as
+// picker-granted so "recent projects" still open after a restart.
+#[test]
+fn activate_project_anchors_only_picker_granted_folders() {
+    let app = mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+
+    // Not picked through a dialog: refused, and the anchor stays empty.
+    let refused = tauri::async_runtime::block_on(crate::commands::fs::activate_project(
+        app.handle().clone(),
+        app.state::<HistoryDbState>(),
+        project_path.clone(),
+    ));
+    assert!(refused.is_err(), "an unpicked folder must not be anchored");
+    assert_eq!(crate::commands::fs::anchored_project_root(app.handle()), None);
+
+    crate::commands::fs::register_granted_path(&project);
+    tauri::async_runtime::block_on(crate::commands::fs::activate_project(
+        app.handle().clone(),
+        app.state::<HistoryDbState>(),
+        project_path.clone(),
+    ))
+    .expect("a picker-granted folder must activate");
+
+    assert_eq!(
+        crate::commands::fs::anchored_project_root(app.handle()),
+        Some(std::fs::canonicalize(&project).unwrap())
+    );
+    assert_eq!(
+        history_db::get_granted_paths(&app.state::<HistoryDbState>().0.lock().unwrap()).unwrap(),
+        vec![project_path],
+        "activation must record the picker grant for the next startup"
+    );
+}
+
 // The FS sandbox must only trust the Rust-anchored project root: a forged invoke cannot widen it by passing its own `project_root`
 // (there is no such argument anymore, and none is consulted).
 #[test]
