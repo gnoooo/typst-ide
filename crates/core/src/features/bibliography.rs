@@ -51,14 +51,21 @@ struct EntrySpan {
 }
 
 impl EntrySpan {
-    /// Byte range of the last occurrence of `key` (the one whose value wins in
-    /// `data`, since the parser inserts fields in file order).
-    fn field_span(&self, key: &str) -> Option<FieldSpan> {
+    /// Byte ranges of every occurrence of `key`. BibTeX field names are
+    /// case-insensitive, so `Title` and `title` denote the same field.
+    fn field_spans(&self, key: &str) -> Vec<FieldSpan> {
         self.fields
             .iter()
-            .rev()
-            .find(|(name, _)| name == key)
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
             .map(|(_, span)| *span)
+            .collect()
+    }
+
+    /// Byte range of the last occurrence of `key` (the one whose value wins in
+    /// `data`, since the parser inserts fields in file order).
+    #[cfg(test)]
+    fn field_span(&self, key: &str) -> Option<FieldSpan> {
+        self.field_spans(key).last().copied()
     }
 }
 
@@ -78,6 +85,19 @@ fn skip_line(bytes: &[u8], mut index: usize) -> usize {
         index += 1;
     }
     index
+}
+
+/// Skips whitespace and `%` line comments. `%` only starts a comment outside
+/// a value; between fields (and after the cite key) BibTeX accepts one.
+fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        index = skip_ws(bytes, index);
+        if index < bytes.len() && bytes[index] == b'%' {
+            index = skip_line(bytes, index);
+        } else {
+            return index;
+        }
+    }
 }
 
 /// Bytes accepted in an entry type or a field name while parsing. Entry types
@@ -181,13 +201,20 @@ fn parse_at(bytes: &[u8], at: usize) -> AtResult {
 
 /// Consumes a balanced `{...}` group starting at `open` and returns the offset
 /// just after its closing `}`. Returns `None` when the group is unterminated.
+///
+/// Quoted strings and backslash escapes are honoured the same way Typst's
+/// BibLaTeX parser does it: a `}` inside `"..."` or a `\}` does not close the
+/// block (an `@string` value such as `"a}b"` is legal).
 fn skip_braced_block(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 1usize;
+    let mut in_quote = false;
     let mut index = open + 1;
     while index < bytes.len() {
         match bytes[index] {
-            b'{' => depth += 1,
-            b'}' => {
+            b'\\' => index += 1, // the next byte is escaped
+            b'"' => in_quote = !in_quote,
+            b'{' if !in_quote => depth += 1,
+            b'}' if !in_quote => {
                 depth -= 1;
                 if depth == 0 {
                     return Some(index + 1);
@@ -201,13 +228,14 @@ fn skip_braced_block(bytes: &[u8], open: usize) -> Option<usize> {
 }
 
 /// Finds the next `@` at brace depth zero, used to recover from a skipped
-/// block whose braces are unbalanced. `%` line comments are ignored at depth
-/// zero. Returns `bytes.len()` when no such `@` exists.
+/// block whose braces are unbalanced. `%` line comments and backslash escapes
+/// are ignored at depth zero. Returns `bytes.len()` when no such `@` exists.
 fn resync_next_at(bytes: &[u8], from: usize) -> usize {
     let mut depth = 0usize;
     let mut index = from;
     while index < bytes.len() {
         match bytes[index] {
+            b'\\' => index += 1, // the next byte is escaped
             b'%' if depth == 0 => index = skip_line(bytes, index),
             b'{' => depth += 1,
             b'}' => depth = depth.saturating_sub(1),
@@ -255,9 +283,12 @@ fn parse_entry(bytes: &[u8], at: usize, entry_type: String, open: usize) -> AtRe
     index += 1; // the comma after the cite key
 
     loop {
-        index = skip_ws(bytes, index);
+        // BibTeX allows a `%` comment after the cite key and after the comma
+        // of a field; skipping it here keeps the next field from being
+        // mistaken for the remainder of a malformed one.
+        index = skip_ws_and_comments(bytes, index);
         while index < len && bytes[index] == b',' {
-            index = skip_ws(bytes, index + 1);
+            index = skip_ws_and_comments(bytes, index + 1);
         }
         if index >= len {
             return AtResult::NotAnEntry;
@@ -308,7 +339,7 @@ fn parse_entry(bytes: &[u8], at: usize, entry_type: String, open: usize) -> AtRe
             }
         };
 
-        entry.data.insert(name.clone(), value);
+        entry.data.insert(name.to_ascii_lowercase(), value);
         fields.push((
             name,
             FieldSpan {
@@ -317,7 +348,7 @@ fn parse_entry(bytes: &[u8], at: usize, entry_type: String, open: usize) -> AtRe
             },
         ));
 
-        index = skip_ws(bytes, value_end);
+        index = skip_ws_and_comments(bytes, value_end);
         if index >= len {
             return AtResult::NotAnEntry;
         }
@@ -348,9 +379,14 @@ fn parse_entry(bytes: &[u8], at: usize, entry_type: String, open: usize) -> AtRe
     }
 }
 
-/// Parses one field value and returns it decoded together with the offset just
-/// past it. `None` means the value is malformed (unterminated).
-fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+/// Parses one element of a field value: `{...}`, `"..."` or a bare token
+/// (a number or an `@string` macro name). Returns the decoded text and the
+/// offset just past the element.
+///
+/// Backslash escapes are handled the way Typst's BibLaTeX parser handles
+/// them: a `\\` protects the next byte, so `\{`, `\}` and `\"` do not
+/// change the brace depth or terminate a quoted value.
+fn parse_value_element(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     let len = bytes.len();
     match *bytes.get(start)? {
         b'{' => {
@@ -358,6 +394,10 @@ fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             let mut index = start + 1;
             while index < len {
                 match bytes[index] {
+                    b'\\' => {
+                        index += 2; // the escaped byte cannot open or close
+                        continue;
+                    }
                     b'{' => depth += 1,
                     b'}' => {
                         depth -= 1;
@@ -381,6 +421,15 @@ fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             let mut index = start + 1;
             while index < len {
                 match bytes[index] {
+                    b'\\' => {
+                        // Escapes are kept verbatim: the app stores the value
+                        // as written, and `\"` must not close the string.
+                        raw.push(b'\\');
+                        if index + 1 < len {
+                            raw.push(bytes[index + 1]);
+                        }
+                        index += 2;
+                    }
                     b'{' => {
                         depth += 1;
                         raw.push(b'{');
@@ -412,9 +461,9 @@ fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             None
         }
         _ => {
-            // Bare token: runs until the next `,` or `}`.
+            // Bare token: runs until the next separator, comment or `#`.
             let mut index = start;
-            while index < len && bytes[index] != b',' && bytes[index] != b'}' {
+            while index < len && !matches!(bytes[index], b',' | b'}' | b'#' | b'%') {
                 index += 1;
             }
             if index >= len || index == start {
@@ -423,8 +472,30 @@ fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             let value = String::from_utf8_lossy(&bytes[start..index])
                 .trim()
                 .to_string();
+            if value.is_empty() {
+                return None;
+            }
             Some((value, index))
         }
+    }
+}
+
+/// Parses one field value and returns it decoded together with the offset just
+/// past it. `None` means the value is malformed (unterminated).
+///
+/// BibTeX concatenates value elements with `#` (`"a" # macro # {b}`); the
+/// parts are joined without a separator, exactly like BibTeX/BibLaTeX do.
+fn parse_value(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+    let (mut value, mut index) = parse_value_element(bytes, start)?;
+    loop {
+        let hash = skip_ws(bytes, index);
+        if hash >= bytes.len() || bytes[hash] != b'#' {
+            return Some((value, index));
+        }
+        let element_start = skip_ws(bytes, hash + 1);
+        let (part, part_end) = parse_value_element(bytes, element_start)?;
+        value.push_str(&part);
+        index = part_end;
     }
 }
 
@@ -447,13 +518,14 @@ enum Resync {
 }
 
 /// Scans forward from a malformed field to the next top-level comma or closing
-/// brace, skipping over braces and quoted strings.
+/// brace, skipping over braces, quoted strings and backslash escapes.
 fn resync_field(bytes: &[u8], from: usize) -> Resync {
     let mut depth = 0usize;
     let mut in_quote = false;
     let mut index = from;
     while index < bytes.len() {
         match bytes[index] {
+            b'\\' if depth > 0 || in_quote => index += 1, // the next byte is escaped
             b'"' if depth == 0 => in_quote = !in_quote,
             b'{' => depth += 1,
             b'}' if depth == 0 && !in_quote => return Resync::CloseBrace(index),
@@ -509,7 +581,9 @@ fn invalid_input(message: String) -> Error {
 }
 
 fn is_cite_key_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':' | '/' | '+')
+    // BibLaTeX/biber allow non-ASCII letters in cite keys (and Typst's parser
+    // accepts any character except ',', '}' and whitespace).
+    ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':' | '/' | '+')
 }
 
 fn validate_cite_key(cite_key: &str) -> Result<()> {
@@ -521,7 +595,7 @@ fn validate_cite_key(cite_key: &str) -> Result<()> {
     if let Some(bad) = cite_key.chars().find(|ch| !is_cite_key_char(*ch)) {
         return Err(invalid_input(format!(
             "Invalid cite key {cite_key:?}: character {bad:?} is not allowed \
-             (ASCII letters, digits and '-_.:/+' only)"
+             (letters, digits and '-_.:/+' only)"
         )));
     }
     Ok(())
@@ -565,14 +639,33 @@ fn validate_field_name(field_name: &str) -> Result<()> {
 
 /// Prepares a value for a brace-delimited BibTeX field.
 ///
-/// `"` needs no escaping inside braces, but unbalanced braces would make the
-/// file unparsable, so they are rejected. CR/LF are replaced with spaces
-/// because the editor edits one field on a single line.
+/// `"` needs no escaping inside braces, and backslash escapes are kept
+/// verbatim because Typst's parser honours them: `\{`, `\}` and `\"` are valid
+/// inside a braced value. Unescaped braces must balance, otherwise the value
+/// would break the file. CR/LF are replaced with spaces because the editor
+/// edits one field on a single line.
 fn encode_value(field_name: &str, value: &str) -> Result<String> {
     let mut encoded = String::with_capacity(value.len());
     let mut depth = 0usize;
-    for ch in value.chars() {
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
         match ch {
+            '\\' => {
+                encoded.push('\\');
+                match chars.next() {
+                    // A trailing backslash would escape the closing brace of
+                    // the value and make the whole file unparsable.
+                    None => {
+                        return Err(invalid_input(format!(
+                            "Invalid value for field {field_name:?}: a trailing backslash \
+                             would escape the closing brace in {value:?}"
+                        )));
+                    }
+                    // The escaped brace does not count for the balance.
+                    Some(escaped) if escaped == '\r' || escaped == '\n' => encoded.push(' '),
+                    Some(escaped) => encoded.push(escaped),
+                }
+            }
             '{' => {
                 depth += 1;
                 encoded.push(ch);
@@ -839,20 +932,44 @@ pub fn delete_bib_source_value(
     let Some(span) = spans.iter().find(|s| s.entry.cite_key == cite_key_to_edit) else {
         return Ok(());
     };
-    let Some(field) = span.field_span(key_to_delete) else {
+    let field_spans = span.field_spans(key_to_delete);
+    if field_spans.is_empty() {
         return Ok(());
-    };
+    }
 
-    let (start, end) = if span.fields.len() <= 1 {
+    let out = if span
+        .fields
+        .iter()
+        .all(|(name, _)| name.eq_ignore_ascii_case(key_to_delete))
+    {
         // no field left: remove the whole entry
-        entry_removal_range(&content, span)
+        let (start, end) = entry_removal_range(&content, span);
+        let mut out = String::with_capacity(content.len() - (end - start));
+        out.push_str(&content[..start]);
+        out.push_str(&content[end..]);
+        out
     } else {
-        field_removal_range(&content, span.start, field)
+        // A hand-written file may repeat a field (possibly with a different
+        // case); delete every occurrence, otherwise the value would come back
+        // on the next reload. Ranges are removed from the end so the offsets
+        // of the earlier ones stay valid.
+        let mut ranges: Vec<(usize, usize)> = field_spans
+            .iter()
+            .map(|field| field_removal_range(&content, span.start, *field))
+            .collect();
+        ranges.sort_unstable();
+        let mut out = String::with_capacity(content.len());
+        let mut cursor = 0;
+        for (start, end) in ranges {
+            if start < cursor {
+                continue; // overlapping range, already removed
+            }
+            out.push_str(&content[cursor..start]);
+            cursor = end;
+        }
+        out.push_str(&content[cursor..]);
+        out
     };
-
-    let mut out = String::with_capacity(content.len() - (end - start));
-    out.push_str(&content[..start]);
-    out.push_str(&content[end..]);
 
     ensure_unchanged(filepath, &before)?;
     write_atomic(filepath, out.as_bytes())?;
@@ -1818,5 +1935,458 @@ mod tests {
         let entries = parse_bib_file(&path).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].cite_key, "b");
+    }
+
+    // ---------------------------------------------------------------------
+    // BibTeX syntax the scanner used to mis-read (regressions of 07cb65b)
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn parses_hash_concatenation() {
+        let content = concat!(
+            "@misc{concat,\n",
+            "  title = \"a\" # \"b\",\n",
+            "  year = 2020 # {suffix},\n",
+            "  month = jan # \"~1\" # feb,\n",
+            "  note = {T},\n",
+            "}\n",
+        );
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        let data = &entries[0].entry.data;
+        assert_eq!(data["title"], "ab");
+        assert_eq!(data["year"], "2020suffix");
+        assert_eq!(data["month"], "jan~1feb");
+        assert_eq!(data["note"], "T");
+        assert_eq!(
+            &content[entries[0].start..entries[0].end],
+            content.trim_end_matches('\n'),
+            "the whole entry must be consumed, not just the first element"
+        );
+    }
+
+    #[test]
+    fn parses_percent_comments_between_fields() {
+        let content = concat!(
+            "@misc{commented,  % after the key\n",
+            "  title = {T},  % after a field\n",
+            "  year = {2020}, % before the closing brace\n",
+            "}\n",
+        );
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.data["title"], "T");
+        assert_eq!(entries[0].entry.data["year"], "2020");
+
+        // `%` inside a value is text, not a comment.
+        let content = "@misc{percent,\n  note = {50% off},\n  title = \"100% sure\",\n}\n";
+        let entries = parse_entries(content);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.data["note"], "50% off");
+        assert_eq!(entries[0].entry.data["title"], "100% sure");
+    }
+
+    #[test]
+    fn parses_escaped_braces_and_quotes() {
+        let content = concat!(
+            "@misc{escapes,\n",
+            "  title = {a \\{ b},\n",
+            "  note = {x \\} y},\n",
+            "  author = {\\{},\n",
+            "  quoted = \"a \\\" b\",\n",
+            "  year = {2020},\n",
+            "}\n",
+        );
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        let data = &entries[0].entry.data;
+        assert_eq!(data["title"], "a \\{ b");
+        assert_eq!(data["note"], "x \\} y");
+        assert_eq!(data["author"], "\\{");
+        assert_eq!(data["quoted"], "a \\\" b");
+        assert_eq!(data["year"], "2020");
+    }
+
+    #[test]
+    fn quoted_value_may_contain_braces() {
+        let content = "@misc{q,\n  title = \"a {b} c\",\n  note = \"x {y {z}} w\",\n}\n";
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.data["title"], "a {b} c");
+        assert_eq!(entries[0].entry.data["note"], "x {y {z}} w");
+    }
+
+    #[test]
+    fn parses_string_macros_and_bare_values() {
+        let content = concat!(
+            "@string{jan = \"January\"}\n",
+            "@string{feb = \"February\"}\n",
+            "@misc{macros,\n",
+            "  month = jan # \"~\" # feb,\n",
+            "  year = 2020,\n",
+            "  volume = 12.5,\n",
+            "  pages = 1--2,\n",
+            "}\n",
+        );
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.cite_key, "macros");
+        assert_eq!(entries[0].entry.data["month"], "jan~feb");
+        assert_eq!(entries[0].entry.data["year"], "2020");
+        assert_eq!(entries[0].entry.data["volume"], "12.5");
+        assert_eq!(entries[0].entry.data["pages"], "1--2");
+    }
+
+    #[test]
+    fn parses_multibyte_text_without_panicking() {
+        let content = "@misc{clé-é,\n  title = {Café — déjà vu},\n  author = {Müller, Jörg},\n}\n";
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.cite_key, "clé-é");
+        assert_eq!(entries[0].entry.data["title"], "Café — déjà vu");
+        assert_eq!(entries[0].entry.data["author"], "Müller, Jörg");
+        assert_eq!(
+            &content[entries[0].start..entries[0].end],
+            content.trim_end_matches('\n')
+        );
+    }
+
+    #[test]
+    fn parses_crlf_entries_with_exact_ranges() {
+        let content = "@misc{a,\r\n  title = {A},\r\n}\r\n@misc{b,\r\n  title = {B},\r\n}\r\n";
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            &content[entries[0].start..entries[0].end],
+            "@misc{a,\r\n  title = {A},\r\n}"
+        );
+        assert_eq!(
+            &content[entries[1].start..entries[1].end],
+            "@misc{b,\r\n  title = {B},\r\n}"
+        );
+    }
+
+    #[test]
+    fn field_names_are_case_insensitive() {
+        let content = "@ARTICLE{Case,\n  TITLE = {T},\n  Year = {2020},\n}\n";
+        let entries = parse_entries(content);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.entry_type, "ARTICLE");
+        assert_eq!(entries[0].entry.data["title"], "T");
+        assert_eq!(entries[0].entry.data["year"], "2020");
+        assert!(
+            !entries[0].entry.data.contains_key("TITLE"),
+            "field names must be normalised like BibTeX does"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Values the writer must not corrupt
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn build_keeps_escaped_braces_and_quotes_valid() {
+        let data = serde_json::json!({
+            "title": "a \\{ b",
+            "note": "x \\} y",
+            "author": "\\{",
+            "quoted": "she said \"hi\"",
+        });
+        let text = build_bib_entry("misc", "escapes", &data).unwrap();
+
+        assert!(text.contains(r"title = {a \{ b},"), "unexpected: {text}");
+        assert!(text.contains(r"note = {x \} y},"), "unexpected: {text}");
+        assert!(text.contains(r"author = {\{},"), "unexpected: {text}");
+        assert!(
+            text.contains(r#"quoted = {she said "hi"},"#),
+            "unexpected: {text}"
+        );
+
+        let entries = parse_entries(&text);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.data["title"], "a \\{ b");
+        assert_eq!(entries[0].entry.data["note"], "x \\} y");
+        assert_eq!(entries[0].entry.data["author"], "\\{");
+    }
+
+    #[test]
+    fn rejects_a_trailing_backslash() {
+        // `{value\}` would escape the closing brace and make the file
+        // unparsable for Typst, so it must be rejected before writing.
+        let content = "@misc{seed, title = {Seed}}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "trailing-backslash.bib", content);
+
+        let err =
+            add_entry_to_bib(&path, "misc", "bs", &object_with("title", "trailing \\")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("backslash"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[test]
+    fn accepts_non_ascii_cite_keys() {
+        // Biblatex allows non-ASCII letters in cite keys; rejecting them made
+        // existing entries impossible to edit.
+        let content = "@misc{seed, title = {Seed}}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "non-ascii-key.bib", content);
+
+        add_entry_to_bib(&path, "misc", "müller:2020", &object_with("title", "T")).unwrap();
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries[1].cite_key, "müller:2020");
+
+        // Renaming to another non-ASCII key works too.
+        let json = serde_json::json!({
+            "entry_type": "misc",
+            "cite_key": "clé",
+            "data": { "title": "Edited" }
+        });
+        replace_whole_bib_source(&path, "müller:2020", &json).unwrap();
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries[1].cite_key, "clé");
+        assert_eq!(entries[1].data["title"], "Edited");
+    }
+
+    #[test]
+    fn replace_round_trips_escaped_braces_and_quotes() {
+        let content = "@misc{esc,\n  title = {Old},\n}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "escaped-roundtrip.bib", content);
+
+        let value = "a \\{ b and x \\} y and \\\"z\\\"";
+        let json = serde_json::json!({
+            "entry_type": "misc",
+            "cite_key": "esc",
+            "data": { "title": value }
+        });
+        replace_whole_bib_source(&path, "esc", &json).unwrap();
+
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(
+            before.contains(r#"title = {a \{ b and x \} y and \"z\"},"#),
+            "unexpected encoding: {before:?}"
+        );
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries[0].data["title"], value);
+
+        // Editing again with the same value must be byte-for-byte stable.
+        replace_whole_bib_source(&path, "esc", &json).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    // ---------------------------------------------------------------------
+    // Mutations: duplicates, case, CRLF and multibyte text
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn delete_removes_every_occurrence_of_a_duplicated_field() {
+        let content = "@misc{dup,\n  title = {First},\n  year = {2020},\n  title = {Second},\n}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "dup-field.bib", content);
+
+        delete_bib_source_value(&path, "dup", "title").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "@misc{dup,\n  year = {2020},\n}\n",
+            "deleting a field must not leave an earlier duplicate behind"
+        );
+        let entries = parse_bib_file(&path).unwrap();
+        assert!(!entries[0].data.contains_key("title"));
+    }
+
+    #[test]
+    fn deleting_only_duplicated_fields_removes_the_entry() {
+        let content = "@misc{dup,\n  title = {A},\n  title = {B},\n}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "dup-only.bib", content);
+
+        delete_bib_source_value(&path, "dup", "title").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        assert!(parse_bib_file(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_field_is_case_insensitive() {
+        let content = "@misc{case,\n  TITLE = {T},\n  year = {2020},\n}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "case-delete.bib", content);
+
+        delete_bib_source_value(&path, "case", "title").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "@misc{case,\n  year = {2020},\n}\n"
+        );
+    }
+
+    #[test]
+    fn delete_field_keeps_crlf_line_endings() {
+        let content = "@misc{a,\r\n  title = {A},\r\n  year = {2020},\r\n}\r\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "crlf-delete.bib", content);
+
+        delete_bib_source_value(&path, "a", "title").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "@misc{a,\r\n  year = {2020},\r\n}\r\n"
+        );
+    }
+
+    #[test]
+    fn delete_handles_multibyte_values_and_keys() {
+        let content = concat!(
+            "@misc{clé,\n  title = {Café — 日本},\n  year = {2020},\n}\n",
+            "@misc{autre,\n  title = {Über},\n}\n",
+        );
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "multibyte-delete.bib", content);
+
+        delete_bib_source_value(&path, "clé", "title").unwrap();
+        delete_whole_bib_source(&path, "autre").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "@misc{clé,\n  year = {2020},\n}\n"
+        );
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].cite_key, "clé");
+        assert_eq!(entries[0].data["year"], "2020");
+    }
+
+    #[test]
+    fn replace_preserves_untouched_entries_byte_for_byte() {
+        let content = concat!(
+            "% header\r\n",
+            "@string{jan = \"January\"}\r\n",
+            "@misc{target,\r\n",
+            "  title = {Old},\r\n",
+            "}\r\n",
+            "@misc{other,\r\n",
+            "  author = {Müller},\r\n",
+            "  note = {a \\{ b},\r\n",
+            "}\r\n",
+        );
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "preserve-bytes.bib", content);
+
+        let json = serde_json::json!({
+            "entry_type": "misc",
+            "cite_key": "target",
+            "data": { "title": "New" }
+        });
+        replace_whole_bib_source(&path, "target", &json).unwrap();
+
+        let out = fs::read_to_string(&path).unwrap();
+        assert!(
+            out.starts_with("% header\r\n@string{jan = \"January\"}\r\n"),
+            "header changed: {out:?}"
+        );
+        assert!(
+            out.ends_with("@misc{other,\r\n  author = {Müller},\r\n  note = {a \\{ b},\r\n}\r\n"),
+            "untouched entry changed: {out:?}"
+        );
+        assert!(
+            out.contains("@misc{target,\n\ttitle = {New},\n}\n"),
+            "target not rewritten: {out:?}"
+        );
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].data["title"], "New");
+    }
+
+    #[test]
+    fn add_after_a_percent_comment_without_newline_starts_a_new_line() {
+        let content = "@misc{seed, title = {Seed}}\n% trailing comment";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "comment-eof.bib", content);
+
+        add_entry_to_bib(&path, "misc", "added", &object_with("title", "A")).unwrap();
+
+        let out = fs::read_to_string(&path).unwrap();
+        assert!(
+            out.contains("% trailing comment\n@misc{added,"),
+            "the new entry must not be swallowed by the comment: {out:?}"
+        );
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].cite_key, "added");
+    }
+
+    #[test]
+    fn duplicate_cite_keys_are_all_parsed_and_add_is_refused() {
+        let content = "@misc{dup, title = {A}}\n@misc{dup, title = {B}}\n";
+        let dir = tempdir().unwrap();
+        let path = write_temp(&dir, "duplicate-keys.bib", content);
+
+        let entries = parse_bib_file(&path).unwrap();
+        assert_eq!(entries.len(), 2, "hand-written duplicates must be listed");
+
+        let err = add_entry_to_bib(&path, "misc", "dup", &object_with("title", "C")).unwrap_err();
+        assert!(err.to_string().contains("Entry already exists"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[test]
+    fn parsed_entries_serialize_to_the_shape_the_frontend_expects() {
+        let dir = tempdir().unwrap();
+        let path = write_temp(
+            &dir,
+            "shape.bib",
+            "@misc{shape,\n  title = {T},\n  year = {2020},\n}\n",
+        );
+
+        let json = serde_json::to_value(parse_bib_file(&path).unwrap()).unwrap();
+        let entry = &json[0];
+        assert_eq!(entry["entry_type"], "misc");
+        assert_eq!(entry["cite_key"], "shape");
+        assert_eq!(entry["data"]["title"], "T");
+        assert_eq!(entry["data"]["year"], "2020");
+        assert!(entry["data"].is_object());
+    }
+
+    /// End-to-end proof that an escaped brace survives the writer and is valid
+    /// for Typst: `\{` must render as a literal `{`.
+    #[test]
+    fn typst_compiles_a_value_with_an_escaped_brace() {
+        let dir = tempdir().unwrap();
+        let data = serde_json::json!({
+            "author": "Doe, Jane",
+            "title": "a \\{ b",
+            "year": "2024",
+        });
+        let bib = build_bib_entry("misc", "escaped-key", &data).unwrap();
+        fs::write(dir.path().join("refs.bib"), &bib).unwrap();
+
+        let doc = "#bibliography(\"refs.bib\", style: \"ieee\")\n#cite(<escaped-key>)\n";
+        let world = typst_as_library::TypstWrapperWorld::new(
+            dir.path().to_string_lossy().to_string(),
+            doc.to_string(),
+        );
+        let document = typst::compile(&world)
+            .output
+            .unwrap_or_else(|errors| panic!("typst compile failed: {errors:?}"));
+        let pdf = typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default())
+            .expect("PDF export failed");
+        let pdf_path = dir.path().join("out.pdf");
+        fs::write(&pdf_path, pdf).unwrap();
+
+        let text = pdf_extract::extract_text(&pdf_path).expect("text extraction failed");
+        assert!(
+            text.contains("a { b"),
+            "the escaped brace must be rendered, got: {text:?}"
+        );
     }
 }
