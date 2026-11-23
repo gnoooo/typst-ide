@@ -1,6 +1,7 @@
 // File system / project management commands
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::portal;
@@ -433,6 +434,37 @@ pub async fn save_file(app: tauri::AppHandle, path: String, content: String) -> 
     typst_ide_core::fs::write_atomic(path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Renames `old` to `new`, refusing to replace an existing destination.
+///
+/// `std::fs::rename` silently replaces the target on Unix, which lost user
+/// data when the file manager moved a file onto a name that was already taken
+/// but invisible in the tree (hidden files are not listed), or onto a folder.
+/// The check lives next to the actual rename so every caller is covered: the
+/// file manager move, the rename dialog and the bibliography `.bib` rename.
+///
+/// Any existing directory entry counts as taken, including a dangling
+/// symlink: replacing it would silently destroy the link. A case-only rename
+/// on a case-insensitive filesystem must still work, so both paths are
+/// canonicalized: when they resolve to the same file this is not an overwrite.
+fn rename_no_overwrite(old: &Path, new: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(new).is_ok() {
+        let same_file = match (std::fs::canonicalize(old), std::fs::canonicalize(new)) {
+            (Ok(old_canonical), Ok(new_canonical)) => old_canonical == new_canonical,
+            _ => false,
+        };
+        if !same_file {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "Impossible de renommer : « {} » existe déjà.",
+                    new.display()
+                ),
+            ));
+        }
+    }
+    std::fs::rename(old, new)
+}
+
 #[tauri::command]
 pub fn rename_file(
     app: tauri::AppHandle,
@@ -441,7 +473,7 @@ pub fn rename_file(
 ) -> Result<(), String> {
     let old_path = check_in_roots(&app, &old_path)?;
     let new_path = check_in_roots(&app, &new_path)?;
-    std::fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
+    rename_no_overwrite(&old_path, &new_path).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -772,6 +804,268 @@ mod tests {
             "a failed open must leave the previous project root anchored"
         );
     }
+
+    // -----------------------------------------------------------
+    // rename_no_overwrite (a move must never replace an existing file)
+    // -----------------------------------------------------------
+
+    #[test]
+    fn rename_no_overwrite_refuses_an_existing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("source.typ");
+        let new = dir.path().join("target.typ");
+        std::fs::write(&old, "source").unwrap();
+        std::fs::write(&new, "target").unwrap();
+
+        let err = super::rename_no_overwrite(&old, &new)
+            .expect_err("an existing destination must never be replaced");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            err.to_string().contains("existe déjà"),
+            "the error must explain the collision, got: {err}"
+        );
+        // Both files are untouched: no data loss.
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "target");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "source");
+        assert!(old.exists(), "the source must be left in place");
+    }
+
+    #[test]
+    fn rename_no_overwrite_renames_when_the_destination_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("source.typ");
+        let new = dir.path().join("target.typ");
+        std::fs::write(&old, "source").unwrap();
+
+        super::rename_no_overwrite(&old, &new).unwrap();
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "source");
+    }
+
+    #[test]
+    fn rename_no_overwrite_allows_a_same_file_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.typ");
+        std::fs::write(&file, "content").unwrap();
+
+        // Renaming a file onto itself is a no-op, not an overwrite.
+        super::rename_no_overwrite(&file, &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
+
+        // A path resolving to the same file (what a case-only rename looks
+        // like on a case-insensitive filesystem) is allowed too.
+        let same_file = dir.path().join(".").join("main.typ");
+        super::rename_no_overwrite(&file, &same_file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
+    }
+
+    #[test]
+    fn rename_no_overwrite_works_for_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old-dir");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("main.typ"), "content").unwrap();
+
+        let free = dir.path().join("new-dir");
+        super::rename_no_overwrite(&old, &free).unwrap();
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read_to_string(free.join("main.typ")).unwrap(),
+            "content"
+        );
+
+        // A directory is an existing destination like any other: refusing
+        // here also prevents merging the source into it.
+        let taken = dir.path().join("taken-dir");
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("keep.typ"), "keep").unwrap();
+        let err = super::rename_no_overwrite(&free, &taken)
+            .expect_err("an existing directory must not be replaced");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read_to_string(taken.join("keep.typ")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(free.join("main.typ")).unwrap(),
+            "content"
+        );
+    }
+
+    // -----------------------------------------------------------
+    // unique_dest_path (imports must never overwrite project files)
+    // -----------------------------------------------------------
+
+    #[test]
+    fn unique_dest_path_keeps_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "main.typ"),
+            dir.path().join("main.typ")
+        );
+    }
+
+    #[test]
+    fn unique_dest_path_adds_increasing_suffixes_and_keeps_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("photo.png"), "a").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "photo.png"),
+            dir.path().join("photo (1).png")
+        );
+        std::fs::write(dir.path().join("photo (1).png"), "b").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "photo.png"),
+            dir.path().join("photo (2).png")
+        );
+        // The suffix goes before the last extension only.
+        std::fs::write(dir.path().join("archive.tar.gz"), "c").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "archive.tar.gz"),
+            dir.path().join("archive.tar (1).gz")
+        );
+    }
+
+    #[test]
+    fn unique_dest_path_handles_extensionless_names_and_dotfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("README"), "a").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "README"),
+            dir.path().join("README (1)")
+        );
+
+        // `.env` has no extension for `Path`: the dot must stay in front.
+        std::fs::write(dir.path().join(".env"), "a").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), ".env"),
+            dir.path().join(".env (1)")
+        );
+
+        // A hidden file that does have an extension keeps it.
+        std::fs::write(dir.path().join(".env.local"), "a").unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), ".env.local"),
+            dir.path().join(".env (1).local")
+        );
+    }
+
+    #[test]
+    fn unique_dest_path_treats_an_existing_directory_as_a_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("assets")).unwrap();
+        assert_eq!(
+            super::unique_dest_path(dir.path(), "assets"),
+            dir.path().join("assets (1)")
+        );
+    }
+
+    // -----------------------------------------------------------
+    // copy_dir_recursive (no symlink loops, no copy into itself)
+    // -----------------------------------------------------------
+
+    #[test]
+    fn copy_dir_recursive_copies_a_nested_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("a/b")).unwrap();
+        std::fs::write(src.join("main.typ"), "main").unwrap();
+        std::fs::write(src.join("a/b/pic.png"), "pic").unwrap();
+
+        let dest = dir.path().join("dest");
+        super::copy_dir_recursive(&src, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("main.typ")).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a/b/pic.png")).unwrap(),
+            "pic"
+        );
+    }
+
+    #[test]
+    fn copy_dir_recursive_rejects_a_destination_inside_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("main.typ"), "main").unwrap();
+
+        // Importing the folder into one of its own subfolders must be refused
+        // before anything is written (the copy would otherwise include the
+        // destination it is creating).
+        let dest = src.join("sub/copy");
+        assert!(super::copy_dir_recursive(&src, &dest).is_err());
+        assert!(!dest.exists(), "nothing may be written before the check");
+        assert_eq!(
+            std::fs::read_to_string(src.join("main.typ")).unwrap(),
+            "main"
+        );
+
+        // The source itself is refused too.
+        assert!(super::copy_dir_recursive(&src, &src).is_err());
+        // An existing subdirectory of the source is refused as well.
+        assert!(super::copy_dir_recursive(&src, &src.join("sub")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(src.join("main.typ")).unwrap(),
+            "main"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_does_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/real.txt"), "real").unwrap();
+        // `ln -s . self`: following it would recurse until the disk is full.
+        symlink(".", src.join("sub/self")).unwrap();
+        // A symlinked file pointing outside the tree must not be copied.
+        symlink("/etc/passwd", src.join("leak.txt")).unwrap();
+
+        let dest = dir.path().join("dest");
+        // Must terminate.
+        super::copy_dir_recursive(&src, &dest).unwrap();
+
+        // The real tree is copied exactly once and without any symlink.
+        let copied: Vec<String> = {
+            let mut paths = Vec::new();
+            let mut stack = vec![dest.clone()];
+            while let Some(current) = stack.pop() {
+                for entry in std::fs::read_dir(&current).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    if entry.file_type().unwrap().is_dir() {
+                        stack.push(path.clone());
+                    }
+                    paths.push(
+                        path.strip_prefix(&dest)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
+                }
+            }
+            paths.sort();
+            paths
+        };
+        assert_eq!(copied, vec!["sub", "sub/real.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("sub/real.txt")).unwrap(),
+            "real"
+        );
+        assert!(
+            std::fs::symlink_metadata(dest.join("sub/self")).is_err(),
+            "the self symlink must be skipped"
+        );
+        assert!(
+            std::fs::symlink_metadata(dest.join("leak.txt")).is_err(),
+            "a symlinked file must be skipped"
+        );
+    }
 }
 
 /// Creates a directory (including parents if needed)
@@ -833,8 +1127,53 @@ pub fn read_image_as_base64(app: tauri::AppHandle, path: String) -> Result<Strin
     Ok(format!("data:{mime};base64,{b64}"))
 }
 
+/// Whether `path` already exists as a directory entry.
+///
+/// `symlink_metadata` does not follow the link, so a dangling symlink counts
+/// as taken: writing to it would follow the link and create/modify a file
+/// somewhere else instead of creating a new entry here.
+fn path_is_taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Returns a free path in `dir` for `file_name`, adding a numeric suffix when
+/// the name is already taken (`photo.png` -> `photo (1).png`).
+///
+/// The extension is preserved and names without one keep their shape
+/// (`README` -> `README (1)`). Dotfiles keep their leading dot: `Path` treats
+/// `.env` as a stem without extension, so it becomes `.env (1)` and not
+/// ` (1).env`. An existing directory with the same name is a collision too:
+/// copying a file onto a directory fails.
+fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !path_is_taken(&candidate) {
+        return candidate;
+    }
+    let path = Path::new(file_name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut counter: u64 = 1;
+    loop {
+        let candidate = dir.join(format!("{stem} ({counter}){extension}"));
+        if !path_is_taken(&candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
 /// Opens a native file picker (multi-select), copies selected files into `dest_dir`.
 /// Returns the list of filenames that were copied.
+///
+/// Files are never copied over an existing entry: `unique_dest_path` adds a
+/// numeric suffix instead, and the suffixed name is what gets returned (the
+/// frontend invalidates its file cache with these names).
 #[tauri::command]
 pub async fn import_file_dialog(
     app: tauri::AppHandle,
@@ -858,10 +1197,16 @@ pub async fn import_file_dialog(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let dest_path = dest_pb.join(&name);
+        let dest_path = unique_dest_path(&dest_pb, &name);
         std::fs::copy(src_path, &dest_path)
             .map_err(|e| format!("Impossible de copier {} : {}", name, e))?;
-        imported.push(name);
+        imported.push(
+            dest_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     Ok(imported)
 }
@@ -899,14 +1244,7 @@ pub async fn import_image_dialog(
         .to_string_lossy()
         .into_owned();
 
-    let mut dest_path = images_dir.join(&name);
-    let mut counter = 1;
-    while dest_path.exists() {
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        let ext = file.extension().unwrap_or_default().to_string_lossy();
-        dest_path = images_dir.join(format!("{stem} ({counter}).{ext}"));
-        counter += 1;
-    }
+    let dest_path = unique_dest_path(&images_dir, &name);
 
     std::fs::copy(&file, &dest_path).map_err(|e| format!("Impossible de copier {name} : {e}"))?;
 
@@ -969,21 +1307,81 @@ pub async fn import_folder_dialog(
     Ok(name)
 }
 
+/// Canonical form of a destination that may not exist yet.
+///
+/// `std::fs::canonicalize` fails on a missing path, but the inside-the-source
+/// check must also catch a destination the copy itself is about to create
+/// (e.g. importing `projet` into `projet/sous-dossier`). The deepest existing
+/// ancestor is therefore canonicalized (symlinks resolved) and the missing
+/// tail is re-appended.
+fn canonical_destination(dest: &Path) -> Result<PathBuf, String> {
+    if let Ok(canonical) = std::fs::canonicalize(dest) {
+        return Ok(canonical);
+    }
+    let mut ancestor = dest.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !ancestor.exists() {
+        let Some(name) = ancestor.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        tail.push(name);
+        if !ancestor.pop() {
+            break;
+        }
+    }
+    let mut canonical = std::fs::canonicalize(&ancestor)
+        .map_err(|e| format!("Impossible de lire {} : {e}", ancestor.display()))?;
+    for name in tail.into_iter().rev() {
+        canonical.push(name);
+    }
+    Ok(canonical)
+}
+
 /// Recursively copies a source directory into `dest` (which is created).
-pub(crate) fn copy_dir_recursive(
-    src: &std::path::Path,
-    dest: &std::path::Path,
-) -> Result<(), String> {
+///
+/// Symlinks are never followed: `entry.file_type()` reports the link itself,
+/// unlike `Path::is_dir` which traverses it. A symlink can point anywhere on
+/// disk (outside the copied tree, or back to an ancestor of it), so following
+/// one could either copy unrelated host files or loop forever
+/// (`ln -s . self`). This matches `app_paths::copy_missing` and
+/// `collect_entries`.
+///
+/// A destination that is the source itself, or lives inside it, is rejected
+/// before anything is written: importing a folder into one of its own
+/// subfolders would otherwise copy the destination into itself forever.
+pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
+    let src = std::fs::canonicalize(src)
+        .map_err(|e| format!("Impossible de lire {} : {e}", src.display()))?;
+    let dest = canonical_destination(dest)?;
+    if dest == src || dest.starts_with(&src) {
+        return Err(
+            "Impossible de copier un dossier dans lui-même ou dans l'un de ses sous-dossiers."
+                .to_string(),
+        );
+    }
+    copy_dir_contents(&src, &dest)
+}
+
+/// Copies the entries of `src` into `dest`, skipping every non-regular entry.
+fn copy_dir_contents(src: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        // Reports the link itself without traversing it, so a symlinked
+        // directory is detected before any recursion can happen.
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let target = dest.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_recursive(&path, &target)?;
-        } else {
+        if file_type.is_dir() {
+            copy_dir_contents(&path, &target)?;
+        } else if file_type.is_file() {
             std::fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
+        // FIFOs, sockets and device nodes are skipped as well: copying them
+        // would block forever or require privileges.
     }
     Ok(())
 }
