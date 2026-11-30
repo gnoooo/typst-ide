@@ -756,14 +756,16 @@ export function scrollToJumpPos(frame, previewContainer, jumpPos, { force = fals
     const pages = frame.contentDocument.querySelectorAll('.page');
     if (!pages || page < 1 || page > pages.length) return false;
     const pageEl = pages[page - 1];
-    const PX_PER_PT = 96 / 72;
-    const scale = previewZoom / 100;
     const docEl = frame.contentDocument.documentElement;
     const viewport = docEl.clientHeight || previewContainer.clientHeight;
-    // offsetTop is in LAYOUT coordinates (unzoomed), while scrollTop lives in
-    // the viewport space, which accounts for the CSS zoom on <body>:
-    // rect.top = offsetTop × scale − scrollTop.
-    const positionY = pageEl.offsetTop * scale + y * PX_PER_PT * scale;
+    // Measured, not computed from offsetTop × zoom: under the native webview
+    // zoom (set_webview_zoom), WebKitGTK returns offsetTop multiplied by that
+    // zoom while scrollTop and getBoundingClientRect are not, which put the
+    // jump target off by the zoom factor (a page above at 90 %, on page 5).
+    // The client rect and scrollTop share the same units at every zoom.
+    const rect = pageEl.getBoundingClientRect();
+    const pageHeightPt = parseFloat(pageEl.style.height) || 841.89;
+    const positionY = docEl.scrollTop + rect.top + (y / pageHeightPt) * rect.height;
     const inView = positionY - docEl.scrollTop;
     if (!force && inView >= viewport * JUMP_COMFORT_TOP && inView <= viewport * JUMP_COMFORT_BOTTOM) {
         return false;

@@ -219,7 +219,7 @@ describe('adaptive debounce', () => {
 });
 
 describe('scrollToJumpPos', () => {
-  /** Iframe document with 3 pages of 1000 px, a 600 px viewport, zoom 100 %. */
+  /** Iframe document with 3 pages of 1000 px, a 600 px viewport. */
   async function frameWithPages() {
     await setup();
     const frame = document.createElement('iframe');
@@ -228,7 +228,12 @@ describe('scrollToJumpPos', () => {
     for (let i = 0; i < 3; i++) {
       const div = doc.createElement('div');
       div.className = 'page';
-      Object.defineProperty(div, 'offsetTop', { get: () => i * 1000 });
+      div.style.height = '750pt'; // 1000 px
+      // Layout jsdom does not do: pages stacked every 1000 px.
+      div.getBoundingClientRect = () => ({ top: i * 1000 - doc.documentElement.scrollTop, height: 1000 });
+      // What WebKitGTK reports under a 150 % native webview zoom: offsetTop
+      // scaled by that zoom. The jump must not rely on it.
+      Object.defineProperty(div, 'offsetTop', { get: () => i * 1500 });
       doc.body.append(div);
     }
     Object.defineProperty(doc.documentElement, 'clientHeight', { get: () => 600 });
