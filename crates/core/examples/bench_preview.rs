@@ -10,9 +10,13 @@
 //! typing at the start / middle / end of the document, reopening the preview,
 //! scrolling to pages not rendered yet, a click in the preview, a PDF export.
 //! The "visible" pages are the page under the cursor and its two neighbours.
+//!
+//! Like the app, pages reference their images by URL (served separately);
+//! set `BENCH_INLINE_IMAGES=1` to keep them embedded in base64 instead.
 
 use core::compiler::{
-    compile_to_pdf, compile_to_preview_html, preview_pages, resolve_click, warm_up,
+    compile_to_pdf, compile_to_preview_html, preview_pages, resolve_click, set_preview_image_base,
+    warm_up,
 };
 use std::time::Instant;
 
@@ -144,6 +148,9 @@ fn main() {
     let root = root.to_str().unwrap().to_owned();
     let reps: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
     let base = std::fs::read_to_string(format!("{root}/main.typ")).unwrap();
+    if std::env::var("BENCH_INLINE_IMAGES").as_deref() != Ok("1") {
+        set_preview_image_base("typst-img://localhost/");
+    }
 
     println!("scenario | median ms | payload KB | pages sent | detail");
     println!("---|---|---|---|---");

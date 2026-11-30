@@ -81,7 +81,14 @@ fn main() {
         std::process::exit(1);
     }
 
+    // Rendered preview pages reference their images by URL, served below.
+    typst_ide_core::compiler::set_preview_image_base(preview::IMAGE_URL_BASE);
+
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            preview::IMAGE_SCHEME,
+            preview::serve_preview_image,
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {

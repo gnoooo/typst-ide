@@ -7,7 +7,7 @@ use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
     ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, catch_panic,
-    invalidate_preview_file_cache, preview_jump as compiler_preview_jump,
+    invalidate_preview_file_cache, preview_image, preview_jump as compiler_preview_jump,
     preview_pages as compiler_preview_pages, resolve_click,
 };
 
@@ -146,4 +146,38 @@ pub async fn resolve_preview_click<R: Runtime + 'static>(
     })
     .await
     .ok()?
+}
+
+/// URI scheme serving the images of rendered preview pages (see
+/// `set_preview_image_base` in the core crate).
+pub const IMAGE_SCHEME: &str = "typst-img";
+
+/// URL prefix of preview images, as the webview spells the custom scheme.
+#[cfg(any(windows, target_os = "android"))]
+pub const IMAGE_URL_BASE: &str = "http://typst-img.localhost/";
+#[cfg(not(any(windows, target_os = "android")))]
+pub const IMAGE_URL_BASE: &str = "typst-img://localhost/";
+
+/// Serves `typst-img://localhost/<hash>`: an image of a rendered preview page.
+/// URLs are content hashes, so responses are cacheable forever.
+pub fn serve_preview_image<R: Runtime>(
+    _ctx: tauri::UriSchemeContext<'_, R>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let hash = request.uri().path().trim_start_matches('/').to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::http::{Response, StatusCode, header};
+        let response = match preview_image(&hash) {
+            Some(image) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, image.mime)
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .body(image.data.as_ref().clone()),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new()),
+        };
+        responder.respond(response.unwrap_or_else(|_| Response::new(Vec::new())));
+    });
 }

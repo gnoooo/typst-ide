@@ -55,10 +55,118 @@ fn preview_world_cache() -> &'static Mutex<Option<(TypstWrapperWorld, String)>> 
 // On large documents with many static pages (title page, bibliography…),
 // only pages that actually changed since the last compile are re-rendered.
 
-static SVG_CACHE: OnceLock<Mutex<HashMap<u128, String>>> = OnceLock::new();
+/// A rendered page: its SVG and the images it references (see below).
+struct CachedSvg {
+    svg: String,
+    images: Vec<u128>,
+}
 
-fn svg_cache() -> &'static Mutex<HashMap<u128, String>> {
+static SVG_CACHE: OnceLock<Mutex<HashMap<u128, CachedSvg>>> = OnceLock::new();
+
+fn svg_cache() -> &'static Mutex<HashMap<u128, CachedSvg>> {
     SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+// ## Preview images ############################################################
+//
+// typst-svg embeds every raster image as a base64 `data:` URL, in every page
+// that shows it and on every render. Once the app has set an image URL base
+// (`set_preview_image_base`), rendered pages reference each image by the hash
+// of its content instead (`{base}{hash}`) and the image is served once by the
+// app (`preview_image`): pages are a few KB instead of hundreds, an image used
+// on several pages is transferred and decoded once, and the webview caches it.
+// Without a base (tests, benchmarks) pages keep their data URLs.
+
+static IMAGE_BASE: OnceLock<String> = OnceLock::new();
+
+/// An image extracted from the rendered pages.
+#[derive(Clone)]
+pub struct PreviewImage {
+    pub mime: String,
+    pub data: Arc<Vec<u8>>,
+}
+
+static IMAGE_CACHE: OnceLock<Mutex<HashMap<u128, PreviewImage>>> = OnceLock::new();
+
+fn image_cache() -> &'static Mutex<HashMap<u128, PreviewImage>> {
+    IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Sets the URL prefix rendered pages use to reference their images, e.g.
+/// `typst-img://localhost/`. Only the first call has an effect.
+pub fn set_preview_image_base(base: &str) {
+    let _ = IMAGE_BASE.set(base.to_owned());
+}
+
+/// Returns the image of a rendered preview page by its hex hash.
+pub fn preview_image(hash: &str) -> Option<PreviewImage> {
+    let hash = u128::from_str_radix(hash, 16).ok()?;
+    image_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&hash)
+        .cloned()
+}
+
+/// Replaces the base64 images of a rendered page by `{base}{hash}` URLs and
+/// stores them in the image cache. Returns the page and its image hashes.
+fn extract_images(svg: String, base: &str) -> (String, Vec<u128>) {
+    use base64::Engine;
+    const START: &str = "xlink:href=\"data:";
+    if !svg.contains(START) {
+        return (svg, Vec::new());
+    }
+    let mut out = String::with_capacity(svg.len() / 4);
+    let mut images = Vec::new();
+    let mut rest = svg.as_str();
+    while let Some(at) = rest.find(START) {
+        let url_start = at + START.len() - "data:".len();
+        let Some(len) = rest[url_start..].find('"') else {
+            break;
+        };
+        let url = &rest[url_start..url_start + len];
+        let parsed = url
+            .strip_prefix("data:")
+            .and_then(|u| u.split_once(";base64,"));
+        let Some((mime, data)) = parsed else {
+            // Not a base64 image: keep it as is.
+            out.push_str(&rest[..url_start + len]);
+            rest = &rest[url_start + len..];
+            continue;
+        };
+        let hash = typst_utils::hash128(data);
+        let stored = {
+            let mut cache = image_cache().lock().unwrap_or_else(|p| p.into_inner());
+            match cache.entry(hash) {
+                std::collections::hash_map::Entry::Occupied(_) => true,
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    match base64::engine::general_purpose::STANDARD.decode(data) {
+                        Ok(bytes) => {
+                            slot.insert(PreviewImage {
+                                mime: mime.to_owned(),
+                                data: Arc::new(bytes),
+                            });
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+            }
+        };
+        if !stored {
+            // Invalid base64: keep the data URL as is.
+            out.push_str(&rest[..url_start + len]);
+            rest = &rest[url_start + len..];
+            continue;
+        }
+        images.push(hash);
+        out.push_str(&rest[..url_start]);
+        out.push_str(base);
+        out.push_str(&format!("{hash:032x}"));
+        rest = &rest[url_start + len..];
+    }
+    out.push_str(rest);
+    (out, images)
 }
 
 // ## Last-compiled document cache #############################################
@@ -91,6 +199,10 @@ pub fn reset_preview_state() {
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = None;
     svg_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    image_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clear();
@@ -706,11 +818,19 @@ pub fn compile_to_preview_html(
     render_into_cache(&last, &wanted);
     {
         // Evict SVG cache entries for pages no longer in this document.
+        // Then the images no remaining page references.
         let current: std::collections::HashSet<u128> = page_hashes.iter().copied().collect();
-        svg_cache()
+        let mut cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|k, _| current.contains(k));
+        let used: std::collections::HashSet<u128> = cache
+            .values()
+            .flat_map(|page| page.images.iter().copied())
+            .collect();
+        drop(cache);
+        image_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|k, _| current.contains(k));
+            .retain(|k, _| used.contains(k));
     }
     let svg_ms = t_svg.elapsed().as_millis() as u64;
     let total_ms = t_total.elapsed().as_millis() as u64;
@@ -748,7 +868,8 @@ fn render_into_cache(last: &LastDocument, indices: &[usize]) {
         return;
     }
     let pages = last.document.pages();
-    let rendered: Vec<(u128, String)> = missing
+    let base = IMAGE_BASE.get();
+    let rendered: Vec<(u128, CachedSvg)> = missing
         .par_iter()
         .map(|&i| {
             let t_render = Instant::now();
@@ -764,7 +885,11 @@ fn render_into_cache(last: &LastDocument, indices: &[usize]) {
                 render_ms = t_render.elapsed().as_millis() as u64,
                 "rendered page svg"
             );
-            (last.page_hashes[i], svg)
+            let (svg, images) = match base {
+                Some(base) => extract_images(svg, base),
+                None => (svg, Vec::new()),
+            };
+            (last.page_hashes[i], CachedSvg { svg, images })
         })
         .collect();
     svg_cache()
@@ -803,9 +928,9 @@ pub fn preview_pages(requests: &[(usize, String)]) -> Vec<RenderedPage> {
         .into_iter()
         .filter_map(|i| {
             let hash = last.page_hashes[i];
-            cache.get(&hash).map(|svg| RenderedPage {
+            cache.get(&hash).map(|page| RenderedPage {
                 index: i,
-                svg: svg.clone(),
+                svg: page.svg.clone(),
                 hash: format!("{hash:032x}"),
             })
         })
@@ -1183,6 +1308,51 @@ mod tests {
             (compiled.page, compiled.x, compiled.y)
         );
         assert_eq!(preview_jump(1, 1).map(|j| j.page), Some(1));
+    }
+
+    #[test]
+    fn extracted_images_are_referenced_by_hash_and_stored_once() {
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        let page = r#"<svg><image xlink:href="data:image/png;base64,QUJD" width="1"/><image xlink:href="data:image/png;base64,QUJD"/><image xlink:href="data:text/plain,raw"/></svg>"#;
+        let (svg, images) = extract_images(page.to_owned(), "img://x/");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0], images[1], "same image, same hash");
+        let url = format!("img://x/{:032x}", images[0]);
+        assert_eq!(svg.matches(&url).count(), 2);
+        assert!(!svg.contains("base64"), "{svg}");
+        assert!(
+            svg.contains(r#"xlink:href="data:text/plain,raw""#),
+            "non-base64 kept"
+        );
+        let image = preview_image(&format!("{:032x}", images[0])).expect("stored");
+        assert_eq!(
+            (image.mime.as_str(), image.data.as_slice()),
+            ("image/png", &b"ABC"[..])
+        );
+        assert!(preview_image("00").is_none());
+    }
+
+    #[test]
+    fn images_of_rendered_pages_are_extracted() {
+        use base64::Engine;
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+            .unwrap();
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("dot.png"), &png).unwrap();
+        let world = create_world_with_root(
+            &dir.path().to_string_lossy(),
+            "#image(\"dot.png\", width: 2cm)",
+        );
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let svg = typst_svg::svg(&doc.pages()[0], &typst_svg::SvgOptions::default());
+        let (svg, images) = extract_images(svg, "img://x/");
+        assert_eq!(images.len(), 1, "typst-svg output format changed? {svg}");
+        let image = preview_image(&format!("{:032x}", images[0])).unwrap();
+        assert_eq!(image.data.as_slice(), png.as_slice());
     }
 
     #[test]
