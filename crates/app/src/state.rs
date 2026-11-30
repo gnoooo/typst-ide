@@ -29,11 +29,9 @@ pub struct CompileRequest {
     pub root: Option<String>,
     pub source: String,
     pub cursor: Option<(u32, u32)>,
-    /// When true the worker returns every page instead of only the pages that
-    /// changed since the previous successful compile (see
-    /// `compile_to_preview_html`). Set when a preview target starts from an
-    /// empty DOM and must receive the whole document in one payload.
-    pub full: bool,
+    /// Pages the preview shows: rendered right after the compile so the
+    /// preview's `preview_pages` call that follows is a cache hit.
+    pub prerender: Vec<usize>,
     pub result_tx: oneshot::Sender<Result<PreviewResult, Vec<DiagnosticInfo>>>,
 }
 
@@ -66,14 +64,10 @@ impl CompileState {
             let _ = catch_panic(warm_up);
             while let Ok(current) = request_rx.recv() {
                 // Drain every request that arrived while the previous compile
-                // was running; keep the latest and drop the stale ones. A full
-                // render asked by a dropped request is carried over: its target
-                // starts from an empty DOM and needs every page.
+                // was running; keep the latest and drop the stale ones.
                 let mut latest = current;
                 while let Ok(req) = request_rx.try_recv() {
-                    let full = latest.full || req.full;
                     latest = req;
-                    latest.full = full;
                 }
 
                 // A Typst panic must not kill the worker (nor the app): report
@@ -83,7 +77,7 @@ impl CompileState {
                         latest.root.as_deref(),
                         &latest.source,
                         latest.cursor,
-                        latest.full,
+                        &latest.prerender,
                     )
                 })
                 .unwrap_or_else(|error| Err(vec![panic_diagnostic(&error)]));

@@ -183,6 +183,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview::render_preview,
+            preview::preview_pages,
             preview::invalidate_file_cache,
             preview::resolve_preview_click,
             fs::open_folder_dialog,

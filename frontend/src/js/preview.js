@@ -5,11 +5,21 @@
  * The module has two roles:
  *  - main window: `initPreview(opts)` wires the editor to the compile pipeline
  *    and renders into the embedded pane, or when the external preview window
- *    is active (`isExternalPreviewActive()`), forwards the compiled pages to it
- *    via the `preview:update` event instead of writing the local DOM;
+ *    is active (`isExternalPreviewActive()`), forwards the compiled layout to
+ *    it via the `preview:update` event instead of writing the local DOM;
  *  - preview window: the exported render primitives (`renderUpdate`,
  *    `showPreviewError`, `setupPreviewClickHandler`, zoom helpers) are reused
- *    to draw pages received from the main window (`preview-window.js`).
+ *    to draw the layout received from the main window (`preview-window.js`).
+ *
+ * ## Lazy (virtualized) pages
+ * A compile only returns the layout of the document: the hash and the size of
+ * every page (`render_preview`). The preview lays out one placeholder per page
+ * at its real size (so scrolling, the scrollbar and jump-to-cursor behave as if
+ * every page was there) and fetches the SVG of the pages it actually shows
+ * whose hash changed (`preview_pages`). On a large document, typing therefore
+ * only renders, transfers and parses the visible pages instead of every page
+ * that changed. Each window fetches its own pages, so the external preview
+ * window never receives SVG through the main window (a double IPC hop).
  *
  * ## API
  * initPreview(opts)
@@ -19,8 +29,8 @@
  *  * opts.frame: HTMLIFrameElement where the compiled HTML should be written
  *  * opts.debounceMs: number of milliseconds to wait after a change before recompiling (default: adaptive)
  *
- * renderUpdate(frame, preview, pageHashes, changedPages, { jumpPos, autoFit, onZoomChange, onClickRegion }) -> Promise<void>
- *  * Writes `changedPages` into `frame` (Blob first load, then incremental hash updates)
+ * renderUpdate(frame, preview, { pageHashes, pageSizes }, { jumpPos, autoFit, onZoomChange, onClickRegion, onVisiblePages }) -> Promise<void>
+ *  * Lays out the pages in `frame` and fetches the visible ones that changed
  *
  * showPreviewError(preview, frame, message) -> void
  *  * Displays the given error message in the preview panel, hiding the iframe
@@ -43,21 +53,10 @@
 
 const { invoke } = window.__TAURI__.core;
 import { isExternalPreviewActive } from './external-preview.js';
-import { getCurrentProject } from './project.js';
 
-// ### Preview CSS (injected into the iframe on first load) #####################
+// ### Preview document (loaded into the iframe once) ###########################
 
-function _extractPageHeightPx(svg) {
-    const match = svg.match(/viewBox="\s*0\s+0\s+[\d.]+\s+([\d.]+)\s*"/);
-    if (match) {
-        const pt = parseFloat(match[1]);
-        if (Number.isFinite(pt)) return Math.round(pt * 96 / 72);
-    }
-    return 1123;
-}
-
-function _buildPreviewCss(pageHeightPx) {
-    return `
+const PREVIEW_CSS = `
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html { overflow-y: auto; }
 body {
@@ -69,29 +68,35 @@ body {
   gap: 1.5rem;
 }
 .page {
+  flex: none;
   background: white;
-  content-visibility: auto;
-  contain-intrinsic-size: auto ${pageHeightPx}px;
+  overflow: hidden;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12);
 }
 .page svg { display: block; cursor: pointer; }
 `;
-}
 
-/**
- * Builds a full preview HTML document from an array of RenderedPage objects.
- * Used for the initial iframe load only.
- * @param {Array<{svg: string, hash: string}>} pages
- * @returns {string}
- */
-function _buildPreviewHtml(pages) {
-    const pageHeightPx = pages.length > 0 ? _extractPageHeightPx(pages[0].svg) : 1123;
-    const body = pages.map(p => `<div class="page">${p.svg}\n</div>`).join('\n');
-    return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <style>${_buildPreviewCss(pageHeightPx)}</style>\n</head>\n<body>\n${body}\n</body>\n</html>`;
+/** Empty preview document: pages are laid out and filled afterwards. */
+function _buildPreviewHtml() {
+    return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <style>${PREVIEW_CSS}</style>\n</head>\n<body></body>\n</html>`;
 }
 
 /** Max time spent writing SVG innerHTML before yielding to the event loop (ms). */
 const DOM_WRITE_BUDGET_MS = 8;
+
+/**
+ * Margin around the viewport, as a fraction of its height, in which pages are
+ * fetched ahead of time (scrolling one screen up or down shows rendered pages).
+ */
+const PREFETCH_MARGIN = '100%';
+
+/**
+ * Pages whose SVG stays in the DOM while scrolled far away. Above this, the
+ * pages leaving the prefetch area are emptied again (their SVG stays cached
+ * Rust side, coming back is a cache hit): a long document scrolled end to end
+ * no longer keeps every page's SVG alive in the webview.
+ */
+const MAX_LIVE_PAGES = 40;
 
 /** Resolves on the next macrotask. Lets the event loop process input (Monaco
  * keystrokes share this thread) between chunks of preview DOM work. */
@@ -99,73 +104,189 @@ function _yieldToEventLoop() {
     return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+// ### Page layout ##############################################################
+
+/** Layout of the last compile rendered in this window. */
+let _layout = { pageHashes: [], pageSizes: [] };
+
+/** Hash of the SVG currently shown by each page div (`null` = placeholder). */
+let _shown = [];
+
+/** Indices of the pages inside the viewport (+ prefetch margin). */
+const _visible = new Set();
+
+/** IntersectionObserver tracking `_visible`, bound to the current iframe document. */
+let _observer = null;
+
+/** Frame the observer and the page fetches work on. */
+let _observedFrame = null;
+
+/** Called with the sorted visible page indices whenever they change. */
+let _onVisiblePages = null;
+
+/** A `preview_pages` fetch is in flight / another one was requested meanwhile. */
+let _fetchRunning = false;
+let _fetchDirty = false;
+
+/** Returns the page divs of the iframe document, in order. */
+function _pageDivs(doc) {
+    return Array.from(doc.querySelectorAll('.page'));
+}
+
+/** Sorted indices of the pages currently visible (with the prefetch margin). */
+export function getVisiblePages() {
+    return [..._visible].sort((a, b) => a - b);
+}
+
+function _notifyVisible() {
+    _onVisiblePages?.(getVisiblePages());
+}
+
 /**
- * Applies an incremental DOM update to the preview iframe.
- * `changedPages` contains only pages whose hash changed since the last compile
- * (compared index by index), each with its 0-based index. `pageHashes` is the
- * ordered list of all page hashes and drives adding/removing trailing divs
- * when the page count changes.
- *
- * The update is chunked: after every ~8ms of synchronous DOM work the event
- * loop gets a chance to run, so keyboard input is processed between pages
- * instead of freezing for the whole update (large documents have hundreds
- * of KB of SVG markup per page).
- *
- * @param {HTMLIFrameElement} frame
- * @param {Array<string>} pageHashes
- * @param {Array<{index: number, svg: string, hash: string}>} changedPages
- * @returns {Promise<void>}
+ * Creates the IntersectionObserver of the iframe document. Without
+ * IntersectionObserver (tests), every page counts as visible.
  */
-async function _applyIncrementalUpdate(frame, pageHashes, changedPages) {
+function _setupObserver(frame) {
+    _observer?.disconnect();
+    _observer = null;
+    _visible.clear();
+    _observedFrame = frame;
+    const doc = frame.contentDocument;
+    const IO = frame.contentWindow?.IntersectionObserver;
+    if (!doc || typeof IO !== 'function') return;
+    try {
+        _observer = new IO((entries) => {
+            for (const entry of entries) {
+                const index = Number(entry.target.dataset.index);
+                if (entry.isIntersecting) {
+                    _visible.add(index);
+                } else {
+                    _visible.delete(index);
+                    _releaseIfTooMany(entry.target, index);
+                }
+            }
+            _notifyVisible();
+            _refreshVisiblePages(frame);
+        }, { root: doc, rootMargin: `${PREFETCH_MARGIN} 0px` });
+    } catch {
+        // Older engines reject a Document root: fall back to the viewport.
+        _observer = new IO((entries) => {
+            for (const entry of entries) {
+                const index = Number(entry.target.dataset.index);
+                if (entry.isIntersecting) _visible.add(index);
+                else _visible.delete(index);
+            }
+            _notifyVisible();
+            _refreshVisiblePages(frame);
+        });
+    }
+}
+
+/** Empties a page that left the prefetch area when too many pages are live. */
+function _releaseIfTooMany(div, index) {
+    let live = 0;
+    for (const hash of _shown) if (hash) live++;
+    if (live <= MAX_LIVE_PAGES || !_shown[index]) return;
+    div.replaceChildren();
+    _shown[index] = null;
+}
+
+/**
+ * Adjusts the page divs to `layout`: trailing divs are added or removed, every
+ * div gets the size of its page. The content of a page whose hash changed is
+ * kept until its new SVG arrives (no blank flash), then replaced.
+ */
+function _applyLayout(frame, layout) {
     const doc = frame.contentDocument;
     if (!doc?.body) return;
+    const { pageHashes, pageSizes } = layout;
+    const divs = _pageDivs(doc);
 
-    // Generation guard: if a new project was loaded while this chunked update
-    // was yielding, abort and let the new preview take over.
-    const generation = _frameGeneration;
-
-    const existingDivs = Array.from(doc.querySelectorAll('.page'));
-    let lastYield = performance.now();
-
-    // Page count changed: only trailing divs are added or removed. The backend
-    // diffs page by page (same index, different hash), so appended pages are
-    // always part of `changedPages` and the other pages keep their DOM.
-    for (let i = existingDivs.length - 1; i >= pageHashes.length; i--) {
-        existingDivs[i].remove();
+    for (let i = divs.length - 1; i >= pageHashes.length; i--) {
+        _observer?.unobserve(divs[i]);
+        divs[i].remove();
+        _visible.delete(i);
     }
-    existingDivs.length = Math.min(existingDivs.length, pageHashes.length);
-    for (let i = existingDivs.length; i < pageHashes.length; i++) {
+    divs.length = Math.min(divs.length, pageHashes.length);
+    _shown.length = Math.min(_shown.length, pageHashes.length);
+
+    for (let i = divs.length; i < pageHashes.length; i++) {
         const div = doc.createElement('div');
         div.className = 'page';
+        div.dataset.index = String(i);
         doc.body.appendChild(div);
-        existingDivs.push(div);
+        divs.push(div);
+        _shown[i] = null;
+        if (_observer) _observer.observe(div);
+        else _visible.add(i);
     }
 
-    // Patch only the divs whose content changed.
-    for (const { index, svg } of changedPages) {
+    for (let i = 0; i < divs.length; i++) {
+        const [w, h] = pageSizes[i] ?? [595.28, 841.89];
+        const width = `${w}pt`;
+        const height = `${h}pt`;
+        if (divs[i].style.width !== width) divs[i].style.width = width;
+        if (divs[i].style.height !== height) divs[i].style.height = height;
+    }
+
+    _layout = { pageHashes: pageHashes.slice(), pageSizes: pageSizes.slice() };
+}
+
+/**
+ * Fetches the SVG of the visible pages whose shown content is outdated.
+ * Serialized: a request made while a fetch is in flight re-runs it once done.
+ */
+async function _refreshVisiblePages(frame) {
+    if (_fetchRunning) {
+        _fetchDirty = true;
+        return;
+    }
+    _fetchRunning = true;
+    try {
+        do {
+            _fetchDirty = false;
+            await _fetchOnce(frame);
+        } while (_fetchDirty);
+    } finally {
+        _fetchRunning = false;
+    }
+}
+
+async function _fetchOnce(frame) {
+    const generation = _frameGeneration;
+    const { pageHashes } = _layout;
+    const pages = getVisiblePages()
+        .filter((i) => i < pageHashes.length && _shown[i] !== pageHashes[i])
+        .map((index) => ({ index, hash: pageHashes[index] }));
+    if (pages.length === 0) return;
+
+    let rendered;
+    try {
+        rendered = await invoke('preview_pages', { pages });
+    } catch (error) {
+        console.warn('[preview] preview_pages failed', error);
+        return;
+    }
+    if (generation !== _frameGeneration || !Array.isArray(rendered)) return;
+
+    const doc = frame.contentDocument;
+    if (!doc?.body) return;
+    const divs = _pageDivs(doc);
+    let lastYield = performance.now();
+    for (const { index, hash, svg } of rendered) {
         if (generation !== _frameGeneration) return;
-        const div = existingDivs[index];
-        if (div) {
-            div.innerHTML = svg + '\n';
-        }
+        // A newer layout may have arrived while yielding: only write pages
+        // that still match it (the next fetch picks the others up).
+        if (_layout.pageHashes[index] !== hash || !divs[index]) continue;
+        divs[index].innerHTML = svg;
+        _shown[index] = hash;
         const now = performance.now();
         if (now - lastYield > DOM_WRITE_BUDGET_MS) {
             await _yieldToEventLoop();
             lastYield = performance.now();
-            if (generation !== _frameGeneration) return;
         }
     }
-
-    _pageHashes = pageHashes;
 }
-
-// ### Web Worker for off-thread Blob creation ##################################
-//
-// Note: the former `preview-worker.js` (off-thread Blob creation above a size
-// threshold) was removed. `initPreview()` only ever runs once, on an empty
-// editor, and the 512 KB threshold was never reached in practice, so the
-// worker was dead code. Blob creation from the HTML string on the main thread
-// is cheap relative to the SVG rendering that precedes it.
 
 // ### Adaptive debounce ########################################################
 
@@ -232,22 +353,17 @@ export function initPreview(opts) {
     _opts = opts;
     _frameInitialized = false;
     _clickHandlerSetup = false;
-    _pageHashes = [];
+    _layout = { pageHashes: [], pageSizes: [] };
+    _shown = [];
     _frameGeneration++;
     // Reset the scheduler flags too: if a previous `_runCompile` ever
-    // got stuck (e.g. `loadHtml` hung because the Blob worker failed),
-    // `_compileRunning` would stay `true` forever and block all future
-    // compiles. Since `initPreview` is the only place that re-arms the
-    // scheduler, doing it here fully resets the state.
+    // got stuck (e.g. `loadHtml` hung), `_compileRunning` would stay `true`
+    // forever and block all future compiles. Since `initPreview` is the only
+    // place that re-arms the scheduler, doing it here fully resets the state.
     _compileRunning = false;
     _pendingRun = false;
     _debounceTimer = undefined;
     _lastCompileEnd = 0;
-    // A fresh preview starts from an empty DOM (new document, project change,
-    // or a full window reload): the next compile must send every page, not
-    // only the pages that changed since the previous, pre-reload compile.
-    _needsFullRender = true;
-    _fullRenderVersion++;
     const { onChange, debounceMs } = opts;
 
     onChange(() => {
@@ -260,6 +376,13 @@ export function initPreview(opts) {
             opts.getSourceLength ? opts.getSourceLength() : (_lastSourceLength ?? 0)
         );
         _debounceTimer = setTimeout(scheduleCompile, delay);
+    });
+
+    // Pages shown by the external preview window: prerendered by the next
+    // compile like the embedded preview's own visible pages.
+    window.__TAURI__.event?.listen?.('preview:visible', (event) => {
+        const pages = event?.payload?.pages;
+        if (Array.isArray(pages)) _externalVisible = pages;
     });
 
     scheduleCompile();
@@ -300,20 +423,8 @@ export function initPreview(opts) {
 /**
  * Schedules an immediate compile, bypassing the debounce
  * Safe to call at any time, deduplicated if a compile is already running
- *
- * @param {object} [options]
- * @param {boolean} [options.full] request every page instead of only the pages
- *  changed since the previous compile. Used when the render target starts from
- *  an empty DOM (external preview window opened or reloaded, embedded preview
- *  restored after the external one).
  */
-export function forceCompile(options = {}) {
-    if (options?.full) {
-        // The flag survives until a compile succeeds, so a full request that
-        // coalesces with an in-flight compile is still honoured by the next one.
-        _needsFullRender = true;
-        _fullRenderVersion++;
-    }
+export function forceCompile() {
     scheduleCompile();
 }
 
@@ -325,26 +436,8 @@ let _opts = null;
 /** Whether a compile is currently in flight */
 let _compileRunning = false;
 
-/**
- * Whether the next compile must return every page instead of only the pages
- * changed since the previous successful compile.
- *
- * The backend diffs pages against a process-global baseline and only sends the
- * changed ones. A preview target that starts from an empty DOM (new or reloaded
- * external window, embedded preview restored after using the external one, full
- * window reload) would then stay blank or miss pages, so such compiles must ask
- * for a full payload. Set on `initPreview()` and by `forceCompile({ full: true })`,
- * cleared only after a compile that successfully delivered the full payload.
- */
-let _needsFullRender = true;
-
-/**
- * Bumped every time a full render is requested. `_doCompile` captures it before
- * awaiting the IPC call and only clears `_needsFullRender` when no new full
- * request arrived meanwhile, so a full request coalesced into a pending run is
- * never lost.
- */
-let _fullRenderVersion = 0;
+/** Visible pages last reported by the external preview window. */
+let _externalVisible = [];
 
 /**
  * Whether a new compile request arrived while one was in flight\
@@ -358,7 +451,7 @@ let _lastSourceLength = 0;
 
 /**
  * True once the iframe has been loaded at least once via Blob URL\
- * After that, all subsequent updates go through direct DOM injection\
+ * After that, all subsequent updates go through direct DOM updates\
  * (no frame.src change = no navigation = no scroll reset)\
  * Reset to false when initPreview() is called (project change)\
  */
@@ -456,19 +549,10 @@ export function clearPreviewError(preview, frame) {
     frame.style.display = '';
 }
 
-/**
- * Compiles `source` and writes the result into `frame`
- * Stale results (superseded by a newer call) are silently dropped
- * @param {string} source
- * @param {HTMLElement} preview
- * @param {HTMLIFrameElement} frame
- */
 let previewZoom = 100;
 let _lastJumpPos = null;
 /** Active blob URL for the initial iframe load, revoked on first replace */
 let _currentBlobUrl = null;
-/** Page hashes from the last successful compile, used for incremental DOM updates */
-let _pageHashes = [];
 
 /**
  * Bumped on every initPreview() (project change). Chunked DOM updates capture
@@ -481,19 +565,11 @@ let _frameGeneration = 0;
 let _clickHandlerSetup = false;
 
 /**
- * Writes compiled HTML into the preview iframe via a Blob URL.
+ * Loads the (empty) preview document into the iframe via a Blob URL.
  *
- * The key insight: the flash-to-page-1 bug was caused by resetting
- * `frame.style.height = '100%'` before each navigation. That shrank the iframe
- * from its full content height (e.g. 12 000 px) to the container height (600 px),
- * which made the browser clamp `preview.scrollTop` to 0, the flash.
- *
- * Fix: on reloads, the iframe dimensions are left at their current px values
- * throughout the navigation. The parent container's scrollTop is never touched,
- * so the preview stays exactly where the user was reading.
- *
- * The Blob is built on the main thread: the HTML string is already in memory,
- * so Blob creation is cheap compared to the SVG rendering that precedes it.
+ * Done once per preview: afterwards pages are laid out and filled through
+ * direct DOM updates, so the iframe never navigates again and the scroll
+ * position is kept.
  *
  * @param {HTMLIFrameElement} frame
  * @param {string} html
@@ -505,19 +581,10 @@ async function loadHtml(frame, html) {
         _currentBlobUrl = null;
     }
 
-    try {
-        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-        _currentBlobUrl = URL.createObjectURL(blob);
-    } catch (err) {
-        // A real rejection (e.g. Blob/URL failure) must propagate so
-        // `_doCompile` can surface the error instead of hanging the
-        // scheduler, the previous `new Promise(async (resolve) => …)`
-        // swallowed async rejections and left this pending forever.
-        throw err;
-    }
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    _currentBlobUrl = URL.createObjectURL(blob);
 
     // First load only: start at 100%/100% (no content to preserve)
-    // On reloads, intentionally keep the existing px dimensions so the parent container's scrollTop is never clamped while the iframe is navigating to the new content
     if (!_frameInitialized) {
         frame.style.width  = '100%';
         frame.style.height = '100%';
@@ -536,11 +603,6 @@ async function loadHtml(frame, html) {
                     frame.style.overflow = 'hidden auto';
                     frame.style.width  = '';
                 }
-                // The previous code read `#zoom-input` here, but the
-                // actual id in the DOM is `zoom-preview-input`
-                // (see index.html). The lookup silently no-op'd; use the
-                // correct id now so the zoom field reflects the rendered
-                // zoom on first load.
                 const zoomInput = document.getElementById('zoom-preview-input');
                 if (zoomInput) zoomInput.value = previewZoom;
                 resolve();
@@ -569,40 +631,17 @@ export function scrollToJumpPos(frame, previewContainer, jumpPos) {
     if (!jumpPos || !frame.contentDocument) return;
     const { page, y } = jumpPos;
     const pages = frame.contentDocument.querySelectorAll('.page');
-    if (!pages || page < 1 || page > pages.length) {
-        console.debug(`[scroll] page ${page} out of range`);
-        return;
-    }
+    if (!pages || page < 1 || page > pages.length) return;
     const pageEl = pages[page - 1];
     const PX_PER_PT = 96 / 72;
     const scale = previewZoom / 100;
     const yPx = y * PX_PER_PT * scale;
     const docEl = frame.contentDocument.documentElement;
-    // offsetTop est en coordonnées LAYOUT (non zoomées), mais scrollTop
-    // est dans le système du viewport qui tient compte du zoom CSS sur <body>.
-    // Formule vérifiée : rect.top = offsetTop × scale − scrollTop.
+    // offsetTop is in LAYOUT coordinates (unzoomed), while scrollTop lives in
+    // the viewport space, which accounts for the CSS zoom on <body>:
+    // rect.top = offsetTop × scale − scrollTop.
     const target = pageEl.offsetTop * scale + yPx - previewContainer.clientHeight * 0.3;
-    console.debug(
-        `[scroll] page=${page} y=${y.toFixed(1)}pt ` +
-        `offsetTop=${pageEl.offsetTop} yPx=${yPx.toFixed(1)} ` +
-        `clientH=${previewContainer.clientHeight} ` +
-        `docEl.scrollTop=${docEl.scrollTop} target=${target.toFixed(0)}`
-    );
     docEl.scrollTop = Math.max(0, target);
-
-    // Vérification fiable : après paint, rect.top devrait être ~0 si le scroll est correct
-    requestAnimationFrame(() => {
-        const d = frame.contentDocument;
-        const rect = pageEl.getBoundingClientRect();
-        console.debug(
-            `[scroll-verify] rect.top=${rect.top.toFixed(0)} ` +
-            `body.scrollTop=${d.body.scrollTop} ` +
-            `html.scrollTop=${d.documentElement.scrollTop} ` +
-            `html.scrollHeight=${d.documentElement.scrollHeight} ` +
-            `scrollH=${d.documentElement.scrollHeight} ` +
-            `clientH=${d.documentElement.clientHeight}`
-        );
-    });
 }
 
 /**
@@ -626,9 +665,8 @@ export function setupPreviewClickHandler(frame, onRegion) {
         if (!svg) return;
         const pageDiv = svg.closest('.page');
         if (!pageDiv) return;
-        const pages = doc.querySelectorAll('.page');
-        const pageIndex = Array.from(pages).indexOf(pageDiv);
-        if (pageIndex < 0) return;
+        const pageIndex = Number(pageDiv.dataset.index);
+        if (!Number.isInteger(pageIndex) || pageIndex < 0) return;
 
         const rect = svg.getBoundingClientRect();
         const viewBox = svg.getAttribute('viewBox');
@@ -641,7 +679,6 @@ export function setupPreviewClickHandler(frame, onRegion) {
         const y = ((event.clientY - rect.top) / rect.height) * vbH;
 
         const page = pageIndex + 1;
-        console.debug(`[click] page=${page} x=${x.toFixed(1)} y=${y.toFixed(1)}`);
         // Defer so the browser finishes processing the iframe click before the
         // IPC / event dispatch happens (may move focus back to the editor).
         setTimeout(() => onRegion(page, x, y), 0);
@@ -661,7 +698,6 @@ async function handleRegionClick(page, x, y) {
             x,
             y,
         });
-        console.debug('[click] result:', result);
         if (result) {
             _opts.onClickRegion?.(result);
         }
@@ -674,139 +710,120 @@ async function handleRegionClick(page, x, y) {
  * Serializes `renderUpdate` calls.
  *
  * The external preview window receives `preview:update` events without awaiting
- * the previous render (`preview-window.js`), and the DOM update is chunked (it
- * yields to the event loop every ~8 ms). Two overlapping updates could then
- * interleave: a full first load racing a diff payload made the diff win the
- * iframe navigation, leaving the fresh window with only the changed pages; the
- * next diff payload then rebuilt the body from an empty page list and blanked
- * the preview. Queueing keeps the payload order and makes the last one win.
+ * the previous render (`preview-window.js`), and the first load navigates the
+ * iframe. Two overlapping updates could otherwise interleave (two navigations,
+ * or a layout applied to a document being replaced). Queueing keeps the payload
+ * order and makes the last one win.
  */
 let _renderQueue = Promise.resolve();
 
 /**
- * Renders compiled pages into a preview frame. Shared by the embedded panel
+ * Renders a compiled layout into a preview frame. Shared by the embedded panel
  * and the external preview window.
  *
- * First load builds a full document and loads it via a Blob URL; subsequent
- * updates are applied incrementally (only pages whose hash changed), preserving
- * scroll position. Updates are serialized per window (see `_renderQueue`).
+ * First load navigates the iframe to an empty preview document; every update
+ * then lays out the pages (sized placeholders) and fetches the SVG of the
+ * visible pages that changed, preserving the scroll position. Updates are
+ * serialized per window (see `_renderQueue`).
  *
  * @param {HTMLIFrameElement} frame
  * @param {HTMLElement} preview  scrolling container
- * @param {Array<{svg: string, hash: string}>} pages
+ * @param {{ pageHashes: string[], pageSizes: number[][] }} layout
  * @param {object} [opts]
  * @param {({page:number,x:number,y:number}|null)} [opts.jumpPos]
  * @param {boolean} [opts.autoFit=true]
  * @param {function} [opts.onZoomChange]
  * @param {function} [opts.onClickRegion] (page, x, y) => void
- * @returns {Promise<void>} resolves once this payload was rendered
+ * @param {function} [opts.onVisiblePages] (indices) => void, called when the visible pages change
+ * @returns {Promise<void>} resolves once the layout is applied (pages keep loading after)
  */
-export function renderUpdate(frame, preview, pageHashes, changedPages, opts = {}) {
+export function renderUpdate(frame, preview, layout, opts = {}) {
     // Capture the error state at request time: a queued payload must not hide
     // an error reported after it was queued.
     const errorVersion = _errorVersion;
     const run = _renderQueue.then(() =>
-        _renderUpdate(frame, preview, pageHashes, changedPages, opts, errorVersion));
+        _renderUpdate(frame, preview, layout, opts, errorVersion));
     // A failed render must not block the following ones forever.
     _renderQueue = run.then(() => undefined, () => undefined);
     return run;
 }
 
-async function _renderUpdate(frame, preview, pageHashes, changedPages, opts, errorVersion) {
-    const { jumpPos = null, autoFit = true, onZoomChange, onClickRegion } = opts;
+async function _renderUpdate(frame, preview, layout, opts, errorVersion) {
+    const { jumpPos = null, autoFit = true, onZoomChange, onClickRegion, onVisiblePages } = opts;
+    if (onVisiblePages) _onVisiblePages = onVisiblePages;
     // Do not hide an error that was reported after this payload was queued:
     // only a render that saw the error-free state may clear it.
     if (errorVersion === _errorVersion) clearPreviewError(preview, frame);
 
-    if (_frameInitialized && frame.contentDocument?.body) {
-        // ## Incremental update ##########################################
-        // Only touch page divs whose hash has changed.
-        // No iframe navigation → no full SVG re-parse → much faster for
-        // large documents where only a few pages actually changed.
-        // Chunked: yields between pages so keystrokes are processed during
-        // the write instead of freezing the UI for the whole update.
-        await _applyIncrementalUpdate(frame, pageHashes, changedPages);
-        // Resize the iframe shell to fit potentially new content height.
-        // Must happen before scrollToJumpPos so the parent container's
-        // scroll range reflects the new content height; otherwise the
-        // scrollTop is clamped to the stale range and the preview appears
-        // to jump to the end of the document.
-        requestAnimationFrame(() => {
-            const doc = frame.contentDocument;
-            const beforeHeight = frame.style.height;
-            const scrollH = doc.documentElement.scrollHeight;
-            const beforeScroll = preview.scrollTop;
-            const beforeClientH = preview.clientHeight;
-            // Make iframe fit container height so it scrolls internally
-            frame.style.height = beforeClientH + 'px';
-            frame.style.overflow = 'hidden auto';
-            if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
-            console.debug(
-                `[rAF] beforeHeight=${beforeHeight} frameH=${frame.clientHeight} ` +
-                `scrollH=${scrollH} docEl.scrollTop=${doc.documentElement.scrollTop}`
-            );
-        });
-    } else {
-        // ## First load ##################################################
-        // Assemble full HTML from page array and load via Blob URL.
-        const html = _buildPreviewHtml(changedPages);
-        _pageHashes = pageHashes;
-        await loadHtml(frame, html);
-        if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
+    const firstLoad = !(_frameInitialized && frame.contentDocument?.body);
+    if (firstLoad) {
+        _shown = [];
+        await loadHtml(frame, _buildPreviewHtml());
+        _setupObserver(frame);
+    } else if (_observedFrame !== frame) {
+        _setupObserver(frame);
+    }
+
+    _applyLayout(frame, layout);
+
+    if (firstLoad) {
         if (autoFit) {
             fitPreviewToWidth(preview, frame);
             onZoomChange?.();
         }
+        if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
+    } else {
+        // Keep the iframe shell at the container height (it scrolls inside)
+        // before scrolling, so the scroll range reflects the new layout.
+        requestAnimationFrame(() => {
+            frame.style.height = preview.clientHeight + 'px';
+            frame.style.overflow = 'hidden auto';
+            if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
+        });
     }
     if (!_clickHandlerSetup && onClickRegion && frame.contentDocument) {
         setupPreviewClickHandler(frame, onClickRegion);
         _clickHandlerSetup = true;
     }
+
+    // Pages already visible whose hash changed; the observer fetches the ones
+    // that become visible after the jump scroll.
+    _refreshVisiblePages(frame);
 }
 
 async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError) {
     const cursor = getCursor?.() ?? null;
-    // Capture the request kind once: `_needsFullRender` may change while the
-    // compile is in flight (e.g. the external preview window becomes ready).
-    const full = _needsFullRender;
-    const fullRenderVersion = _fullRenderVersion;
+    const external = isExternalPreviewActive();
     const t0 = performance.now();
     try {
         const result = await invoke('render_preview', {
             source,
             cursor,
-            full,
+            prerender: external ? _externalVisible : getVisiblePages(),
         });
         const ipcMs = Math.round(performance.now() - t0);
-        const { pages: changedPages, page_hashes: pageHashes, jump_pos: jumpPos, timings } = result;
+        const { page_hashes: pageHashes, page_sizes: pageSizes, jump_pos: jumpPos, timings } = result;
+        const layout = { pageHashes, pageSizes };
         _lastJumpPos = jumpPos ?? null;
-        console.debug('[compile] jumpPos:', jumpPos);
 
         let writeMs = 0;
         if (isExternalPreviewActive()) {
-            // Preview window is open: forward the compiled pages there, it owns
-            // the DOM writing, the auto-fit and the error overlay.
+            // Preview window is open: forward the layout there, it fetches its
+            // own pages and owns the DOM, the auto-fit and the error overlay.
             window.__TAURI__.event.emit('preview:update', {
-                pages: changedPages,
                 pageHashes,
+                pageSizes,
                 jumpPos: _lastJumpPos,
             });
         } else {
             const tWrite = performance.now();
-            await renderUpdate(frame, preview, pageHashes, changedPages, {
+            await renderUpdate(frame, preview, layout, {
                 jumpPos: _lastJumpPos,
                 autoFit: true,
                 onZoomChange,
                 onClickRegion: handleRegionClick,
             });
             writeMs = Math.round(performance.now() - tWrite);
-        }
-        // The full payload reached its target: later compiles may go back to
-        // diffing. Do not clear the flag if another full request arrived while
-        // this compile was in flight: the coalesced pending run must still send
-        // every page.
-        if (full && _fullRenderVersion === fullRenderVersion) {
-            _needsFullRender = false;
         }
         onDiagnostics?.([]);
         onSuccess?.();
@@ -817,7 +834,7 @@ async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZo
             console.log(
                 `[Profiling] monde: ${timings.world_ms}ms | compil: ${timings.compile_ms}ms` +
                 ` | SVG: ${timings.svg_ms}ms | total Rust: ${timings.total_ms}ms` +
-                ` | IPC: ${ipcMs}ms | écriture: ${writeMs}ms`
+                ` | IPC: ${ipcMs}ms | mise en page: ${writeMs}ms | pages: ${pageHashes.length}`
             );
         }
     } catch (error) {

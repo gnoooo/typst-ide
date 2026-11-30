@@ -52,43 +52,33 @@ fn svg_cache() -> &'static Mutex<HashMap<u128, String>> {
     SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-// ## Last-preview page hashes ##################################################
-//
-// Keeps the hashes of the pages sent in the last successful preview compile.
-// Only pages whose hash changed (or whose index changed because the page count
-// changed) are returned to the frontend; the frontend receives the full ordered
-// hash list so it can add/remove/update divs correctly.
-
-static LAST_PREVIEW_HASHES: OnceLock<Mutex<Vec<u128>>> = OnceLock::new();
-
-fn last_preview_hashes() -> &'static Mutex<Vec<u128>> {
-    LAST_PREVIEW_HASHES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 // ## Last-compiled document cache #############################################
 //
-// Caches the last successfully compiled PagedDocument from the preview worker
-// so click-to-source can reuse it instead of recompiling. Stored as an Arc so
-// callers never hold the world lock while resolving a click.
+// The last successfully compiled PagedDocument of the preview worker, with the
+// hash of its source and the hash of each of its pages. Click-to-source reuses
+// it instead of recompiling, and `preview_pages` renders the pages a preview
+// asks for from it (lazily, only the pages it shows). Stored behind Arcs so
+// callers never hold the world lock nor this lock while rendering.
 
-#[allow(clippy::type_complexity)]
-static LAST_DOCUMENT: OnceLock<Mutex<Option<(u64, Arc<PagedDocument>)>>> = OnceLock::new();
+#[derive(Clone)]
+struct LastDocument {
+    source_hash: u64,
+    document: Arc<PagedDocument>,
+    page_hashes: Arc<Vec<u128>>,
+}
 
-fn last_document() -> &'static Mutex<Option<(u64, Arc<PagedDocument>)>> {
+static LAST_DOCUMENT: OnceLock<Mutex<Option<LastDocument>>> = OnceLock::new();
+
+fn last_document() -> &'static Mutex<Option<LastDocument>> {
     LAST_DOCUMENT.get_or_init(|| Mutex::new(None))
 }
 
-/// Drops every process-wide preview cache (world, page baseline, SVGs, last
-/// document). Used after a Typst panic: the state left behind by a compile
+/// Drops every process-wide preview cache (world, SVGs, last document). Used after a Typst panic: the state left behind by a compile
 /// that unwound halfway is not trusted, the next compile starts from scratch.
 pub fn reset_preview_state() {
     *preview_world_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = None;
-    last_preview_hashes()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clear();
     svg_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -237,9 +227,7 @@ pub struct CompileTimings {
     pub total_ms: u64,
 }
 
-/// A single rendered page returned by `compile_to_preview_html`.
-/// The frontend uses `hash` to detect which pages actually changed between compilations
-/// and skips DOM updates for unchanged pages, avoiding redundant browser re-renders.
+/// A single rendered page returned by [`preview_pages`].
 #[derive(Serialize, Clone)]
 pub struct RenderedPage {
     /// 0-based index of this page in the document.
@@ -251,15 +239,17 @@ pub struct RenderedPage {
     pub hash: String,
 }
 
-/// Result returned by `compile_to_preview_html`.
+/// Result returned by `compile_to_preview_html`: the layout of the document,
+/// without any SVG. A preview lays out one sized placeholder per page and
+/// fetches the SVG of the pages it shows (and that changed) with
+/// [`preview_pages`]: on a large document only the visible pages are ever
+/// rendered, serialized and parsed by the webview.
 #[derive(Serialize, Clone)]
 pub struct PreviewResult {
-    /// Pages whose content changed since the last successful compile, or every
-    /// page when the compile was requested with `full = true`.
-    pub pages: Vec<RenderedPage>,
     /// Hex-encoded hashes of all pages in document order.
-    /// The frontend uses this to add/remove pages and to skip unchanged divs.
     pub page_hashes: Vec<String>,
+    /// `[width, height]` of every page, in pt.
+    pub page_sizes: Vec<[f64; 2]>,
     pub jump_pos: Option<JumpPos>,
     pub timings: CompileTimings,
 }
@@ -421,22 +411,20 @@ pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
 ///    On the same project root it is reused, only the main source is swapped via
 ///    `reset_source`.  When the root changes the world is recreated from scratch.
 ///
-/// 2. **SVG page cache**: each compiled `Page` is hashed with `typst_utils::hash128`.
-///    The SVG string for unchanged pages is returned from the cache without
-///    calling `typst_svg::svg` again, which is the most expensive per-page step.
+/// 2. **Lazy SVG**: each compiled `Page` is hashed with `typst_utils::hash128`;
+///    only the layout (hashes + sizes) is returned. SVGs are rendered on demand
+///    by [`preview_pages`] and cached by page hash, so an unchanged page is
+///    never rendered twice and an off-screen page is never rendered at all.
 ///
-/// `full` controls what is returned in `PreviewResult::pages`: when true every
-/// page is included (the SVG cache is still reused, so unchanged pages are not
-/// re-rendered); when false only the pages whose hash changed since the last
-/// successful compile are included. A full payload is required whenever the
-/// receiving preview starts from an empty DOM (new or reloaded preview window,
-/// switch back to the embedded preview after using the external one), because
-/// a diff payload would leave it blank or missing pages.
+/// `prerender` lists the pages the caller is about to request (its visible
+/// pages): they are rendered in parallel right away so the following
+/// `preview_pages` call is a cache hit. The page under the cursor is always
+/// prerendered.
 pub fn compile_to_preview_html(
     root: Option<&str>,
     content: &str,
     cursor: Option<(u32, u32)>,
-    full: bool,
+    prerender: &[usize],
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
     let t_total = Instant::now();
 
@@ -484,10 +472,7 @@ pub fn compile_to_preview_html(
             "typst compile done"
         );
 
-        // Cache the compiled document for click-to-source reuse.
         let document = Arc::new(document);
-        *last_document().lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((hash_source(content), Arc::clone(&document)));
 
         // Compute the preview jump position corresponding to the editor cursor
         let jump_pos = cursor.and_then(|(line, col)| {
@@ -503,38 +488,84 @@ pub fn compile_to_preview_html(
         (document, jump_pos, world_ms, compile_ms)
     };
 
-    // 3. Render pages to SVG (with per-page cache)
-    //
-    // Pages are independent: hashing and SVG rendering run in parallel on the
-    // rayon pool (one page per core). The SVG cache lock is only held for the
-    // lookups and the final insertion, never during rendering.
+    // 3. Hash pages (parallel), publish the document, prerender visible pages.
     let t_svg = Instant::now();
-    let pages = document.pages();
-    let all_hashes: Vec<u128> = pages.par_iter().map(typst_utils::hash128).collect();
+    let page_hashes: Arc<Vec<u128>> = Arc::new(
+        document
+            .pages()
+            .par_iter()
+            .map(typst_utils::hash128)
+            .collect(),
+    );
+    let page_sizes: Vec<[f64; 2]> = document
+        .pages()
+        .iter()
+        .map(|page| {
+            let size = page.frame.size();
+            [size.x.to_pt(), size.y.to_pt()]
+        })
+        .collect();
 
-    // Pages to send: every page on a full render, otherwise the pages whose
-    // hash differs from the one at the same index in the previous compile.
-    // Pages appended or removed at the end do not resend the whole document:
-    // the frontend adds/removes trailing divs from `page_hashes`.
-    let wanted: Vec<usize> = {
-        let last_hashes = last_preview_hashes()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        (0..pages.len())
-            .filter(|&i| full || last_hashes.get(i) != Some(&all_hashes[i]))
-            .collect()
+    let last = LastDocument {
+        source_hash: hash_source(content),
+        document: Arc::clone(&document),
+        page_hashes: Arc::clone(&page_hashes),
     };
+    *last_document().lock().unwrap_or_else(|p| p.into_inner()) = Some(last.clone());
 
+    let mut wanted: Vec<usize> = prerender
+        .iter()
+        .copied()
+        .filter(|&i| i < page_hashes.len())
+        .collect();
+    if let Some(jump) = &jump_pos {
+        wanted.push(jump.page - 1);
+    }
+    render_into_cache(&last, &wanted);
+    {
+        // Evict SVG cache entries for pages no longer in this document.
+        let current: std::collections::HashSet<u128> = page_hashes.iter().copied().collect();
+        svg_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| current.contains(k));
+    }
+    let svg_ms = t_svg.elapsed().as_millis() as u64;
+    let total_ms = t_total.elapsed().as_millis() as u64;
+
+    Ok(PreviewResult {
+        page_hashes: page_hashes.iter().map(|h| format!("{h:032x}")).collect(),
+        page_sizes,
+        jump_pos,
+        timings: CompileTimings {
+            world_ms,
+            compile_ms,
+            svg_ms,
+            total_ms,
+        },
+    })
+}
+
+/// Renders the given pages of `last` that are not in the SVG cache yet, in
+/// parallel (rayon pool, one page per core), and stores them in the cache. The
+/// cache lock is only held for the lookup and the insertion.
+fn render_into_cache(last: &LastDocument, indices: &[usize]) {
     let missing: Vec<usize> = {
-        let svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
         let mut seen = std::collections::HashSet::new();
-        wanted
+        indices
             .iter()
             .copied()
-            .filter(|&i| !svg_guard.contains_key(&all_hashes[i]) && seen.insert(all_hashes[i]))
+            .filter(|&i| {
+                let hash = last.page_hashes[i];
+                !cache.contains_key(&hash) && seen.insert(hash)
+            })
             .collect()
     };
-
+    if missing.is_empty() {
+        return;
+    }
+    let pages = last.document.pages();
     let rendered: Vec<(u128, String)> = missing
         .par_iter()
         .map(|&i| {
@@ -551,63 +582,52 @@ pub fn compile_to_preview_html(
                 render_ms = t_render.elapsed().as_millis() as u64,
                 "rendered page svg"
             );
-            (all_hashes[i], svg)
+            (last.page_hashes[i], svg)
         })
         .collect();
-
-    let changed_pages: Vec<RenderedPage> = {
-        let mut svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
-        svg_guard.extend(rendered);
-        let changed = wanted
-            .iter()
-            .filter_map(|&i| {
-                let hash = all_hashes[i];
-                svg_guard.get(&hash).map(|svg| RenderedPage {
-                    index: i,
-                    svg: svg.clone(),
-                    hash: format!("{hash:032x}"),
-                })
-            })
-            .collect();
-        // Evict SVG cache entries for pages no longer in this document.
-        let current_hashes: std::collections::HashSet<u128> = all_hashes.iter().copied().collect();
-        svg_guard.retain(|k, _| current_hashes.contains(k));
-        changed
-    };
-    let svg_ms = t_svg.elapsed().as_millis() as u64;
-    tracing::debug!(
-        wanted = wanted.len(),
-        rendered = missing.len(),
-        svg_ms,
-        "page svgs ready"
-    );
-
-    // Remember what we sent so the next compile can return only changed pages.
-    *last_preview_hashes()
+    svg_cache()
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = all_hashes.clone();
+        .unwrap_or_else(|p| p.into_inner())
+        .extend(rendered);
+}
 
-    let page_hashes: Vec<String> = all_hashes.iter().map(|h| format!("{h:032x}")).collect();
-    let total_ms = t_total.elapsed().as_millis() as u64;
-
-    let t_serialize = Instant::now();
-    let result = Ok(PreviewResult {
-        pages: changed_pages,
-        page_hashes,
-        jump_pos,
-        timings: CompileTimings {
-            world_ms,
-            compile_ms,
-            svg_ms,
-            total_ms,
-        },
-    });
-    tracing::debug!(
-        serialize_ms = t_serialize.elapsed().as_millis() as u64,
-        changed_pages = result.as_ref().map_or(0, |r| r.pages.len()),
-        "preview result built"
-    );
-    result
+/// Returns the SVG of the requested pages of the last compiled preview
+/// document, rendering (in parallel) the ones not cached yet.
+///
+/// Each request is `(index, hash)`: a page is only returned while the last
+/// document still has that hash at that index. A request made for a layout
+/// that a newer compile already replaced is dropped; the preview asks again
+/// when it receives the new layout.
+pub fn preview_pages(requests: &[(usize, String)]) -> Vec<RenderedPage> {
+    let Some(last) = last_document()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+    else {
+        return Vec::new();
+    };
+    let valid: Vec<usize> = requests
+        .iter()
+        .filter(|(i, hash)| {
+            last.page_hashes
+                .get(*i)
+                .is_some_and(|h| format!("{h:032x}") == *hash)
+        })
+        .map(|(i, _)| *i)
+        .collect();
+    render_into_cache(&last, &valid);
+    let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+    valid
+        .into_iter()
+        .filter_map(|i| {
+            let hash = last.page_hashes[i];
+            cache.get(&hash).map(|svg| RenderedPage {
+                index: i,
+                svg: svg.clone(),
+                hash: format!("{hash:032x}"),
+            })
+        })
+        .collect()
 }
 
 /// Result of resolving a click in the preview back to a source position.
@@ -638,7 +658,7 @@ pub fn resolve_click(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .and_then(|(hash, doc)| (*hash == source_hash).then(|| Arc::clone(doc)));
+        .and_then(|last| (last.source_hash == source_hash).then(|| Arc::clone(&last.document)));
 
     let mut world_guard = preview_world_cache()
         .lock()
@@ -756,8 +776,8 @@ mod tests {
 
     /// Compiles a preview and turns diagnostics into a readable panic message
     /// (`DiagnosticInfo` intentionally does not implement `Debug`).
-    fn compile_preview(root: Option<&str>, content: &str, full: bool) -> PreviewResult {
-        compile_to_preview_html(root, content, None, full).unwrap_or_else(|diags| {
+    fn compile_preview(root: Option<&str>, content: &str, prerender: &[usize]) -> PreviewResult {
+        compile_to_preview_html(root, content, None, prerender).unwrap_or_else(|diags| {
             panic!(
                 "preview compile failed: {:?}",
                 diags.iter().map(|d| &d.message).collect::<Vec<_>>()
@@ -813,7 +833,7 @@ mod tests {
         let root = Some("/tmp/opencode/click-test-root".to_string());
         let content = "Hello world";
 
-        let res = compile_to_preview_html(root.as_deref(), content, None, false)
+        let res = compile_to_preview_html(root.as_deref(), content, None, &[])
             .map_err(|d| {
                 d.iter()
                     .map(|x| x.message.clone())
@@ -821,7 +841,7 @@ mod tests {
                     .join("; ")
             })
             .expect("compile_to_preview_html should succeed for plain text");
-        assert!(!res.pages.is_empty());
+        assert!(!res.page_hashes.is_empty());
 
         // Default page: A4 with 2.5cm margins. The first line starts at
         // ~(70.9pt, 70.9pt) in 11pt text. Sweep a small grid of candidate
@@ -856,7 +876,7 @@ mod tests {
         // Same root as the click test above: the persistent world cache is global,
         // and a compile with a different root would swap the world under a concurrently running test.
         let root = Some("/tmp/opencode/click-test-root".to_string());
-        let warm = compile_to_preview_html(root.as_deref(), "Hello", None, false);
+        let warm = compile_to_preview_html(root.as_deref(), "Hello", None, &[]);
         assert!(warm.is_ok(), "precondition: warm-up compile succeeds");
 
         // Poison the cache: panic while holding the lock (mirrors a Typst
@@ -869,7 +889,7 @@ mod tests {
         assert!(cache.is_poisoned(), "precondition: mutex got poisoned");
 
         // The next compile must recover instead of panicking on the poison.
-        let res = compile_to_preview_html(root.as_deref(), "Hello", None, false);
+        let res = compile_to_preview_html(root.as_deref(), "Hello", None, &[]);
         assert!(res.is_ok(), "preview must survive a poisoned world cache");
     }
 
@@ -878,91 +898,87 @@ mod tests {
         let _guard = preview_test_lock();
         let dir = tempdir().unwrap();
         let root = Some(dir.path().to_string_lossy().into_owned());
-        compile_preview(root.as_deref(), "Hello", true);
-        assert!(!last_preview_hashes().lock().unwrap().is_empty());
+        compile_preview(root.as_deref(), "Hello", &[0]);
+        assert!(last_document().lock().unwrap().is_some());
 
         let err = catch_panic(|| panic!("boom")).unwrap_err();
         assert_eq!(err, "boom");
         assert!(preview_world_cache().lock().unwrap().is_none());
-        assert!(last_preview_hashes().lock().unwrap().is_empty());
+        assert!(last_document().lock().unwrap().is_none());
+        assert!(svg_cache().lock().unwrap().is_empty());
 
-        // The next compile rebuilds everything and sends every page.
-        let next = compile_preview(root.as_deref(), "Hello", false);
-        assert_eq!(next.pages.len(), next.page_hashes.len());
+        // The next compile rebuilds everything.
+        let next = compile_preview(root.as_deref(), "Hello", &[]);
+        assert_eq!(next.page_hashes.len(), 1);
         assert_eq!(catch_panic(|| 7).unwrap(), 7);
     }
 
     #[test]
-    fn appended_page_is_sent_alone() {
+    fn layout_lists_every_page_with_its_size() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let res = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo", &[]);
+        assert_eq!(res.page_hashes.len(), 2);
+        assert_eq!(res.page_sizes.len(), 2);
+        // Default page: A4 (595.28 x 841.89 pt).
+        let [w, h] = res.page_sizes[0];
+        assert!(
+            (w - 595.28).abs() < 0.1 && (h - 841.89).abs() < 0.1,
+            "{w} x {h}"
+        );
+        assert_ne!(res.page_hashes[0], res.page_hashes[1]);
+    }
+
+    #[test]
+    fn prerendered_pages_are_cached_and_others_are_not_rendered() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let res = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo", &[1, 99]);
+        let cache = svg_cache().lock().unwrap();
+        let hashes: Vec<u128> = res
+            .page_hashes
+            .iter()
+            .map(|h| u128::from_str_radix(h, 16).unwrap())
+            .collect();
+        assert!(cache.contains_key(&hashes[1]), "visible page prerendered");
+        assert!(
+            !cache.contains_key(&hashes[0]),
+            "off-screen page not rendered"
+        );
+    }
+
+    #[test]
+    fn preview_pages_serves_only_pages_of_the_current_layout() {
         let _guard = preview_test_lock();
         let dir = tempdir().unwrap();
         let root = Some(dir.path().to_string_lossy().into_owned());
         let two = "One\n#pagebreak()\nTwo";
-        let three = "One\n#pagebreak()\nTwo\n#pagebreak()\nThree";
+        let first = compile_preview(root.as_deref(), two, &[]);
 
-        let first = compile_preview(root.as_deref(), two, true);
-        assert_eq!(first.page_hashes.len(), 2);
+        let pages = preview_pages(&[
+            (1, first.page_hashes[1].clone()),
+            (0, first.page_hashes[0].clone()),
+        ]);
+        let indices: Vec<usize> = pages.iter().map(|p| p.index).collect();
+        assert_eq!(indices, vec![1, 0]);
+        assert!(pages.iter().all(|p| p.svg.starts_with("<svg")));
+        assert_eq!(pages[0].hash, first.page_hashes[1]);
 
-        // A page appended at the end must not resend the unchanged pages.
-        let second = compile_preview(root.as_deref(), three, false);
-        assert_eq!(second.page_hashes.len(), 3);
-        assert_eq!(&second.page_hashes[..2], &first.page_hashes[..]);
-        let indices: Vec<usize> = second.pages.iter().map(|p| p.index).collect();
-        assert_eq!(indices, vec![2]);
-
-        // Removing it sends nothing: the frontend drops the trailing div.
-        let third = compile_preview(root.as_deref(), two, false);
-        assert_eq!(third.page_hashes, first.page_hashes);
-        assert!(third.pages.is_empty());
-    }
-
-    #[test]
-    fn full_compile_returns_all_pages_then_diff_returns_none_then_full_again() {
-        let _guard = preview_test_lock();
-        // Unique root: the world cache is process-global, so a root owned by
-        // this test keeps it isolated from the other preview tests.
-        let dir = tempdir().unwrap();
-        let root = Some(dir.path().to_string_lossy().into_owned());
-        let content = "= Full render regression\n\nHello world";
-
-        // 1. A full compile must return every page, even on a cold cache.
-        let first = compile_preview(root.as_deref(), content, true);
+        // Stale hash, out-of-range index: nothing.
         assert!(
-            !first.pages.is_empty(),
-            "document must have at least one page"
-        );
-        assert_eq!(
-            first.pages.len(),
-            first.page_hashes.len(),
-            "a full compile must return every page"
-        );
-        let indices: Vec<usize> = first.pages.iter().map(|p| p.index).collect();
-        assert_eq!(
-            indices,
-            (0..first.page_hashes.len()).collect::<Vec<_>>(),
-            "full pages must be in document order"
+            preview_pages(&[(0, "0".repeat(32)), (5, first.page_hashes[0].clone())]).is_empty()
         );
 
-        // 2. The next diff compile with the same source has nothing to send.
-        let second = compile_preview(root.as_deref(), content, false);
-        assert!(
-            second.pages.is_empty(),
-            "unchanged source must produce no changed pages, got {}",
-            second.pages.len()
-        );
+        // A newer layout supersedes the old hashes of the pages that changed,
+        // unchanged pages keep theirs.
+        let second = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo!", &[]);
+        assert_eq!(second.page_hashes[0], first.page_hashes[0]);
+        assert!(preview_pages(&[(1, first.page_hashes[1].clone())]).is_empty());
         assert_eq!(
-            second.page_hashes, first.page_hashes,
-            "page hashes must be stable for unchanged source"
+            preview_pages(&[(1, second.page_hashes[1].clone())]).len(),
+            1
         );
-
-        // 3. A new full request must resend every page again (this is what a
-        // freshly opened/reloaded preview window needs).
-        let third = compile_preview(root.as_deref(), content, true);
-        assert_eq!(
-            third.pages.len(),
-            third.page_hashes.len(),
-            "a full compile after a diff compile must return every page again"
-        );
-        assert_eq!(third.page_hashes, first.page_hashes);
     }
 }

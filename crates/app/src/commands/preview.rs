@@ -6,8 +6,8 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, PreviewResult, catch_panic, invalidate_preview_file_cache,
-    resolve_click,
+    ClickResult, DiagnosticInfo, PreviewResult, RenderedPage, catch_panic,
+    invalidate_preview_file_cache, preview_pages as compiler_preview_pages, resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -19,11 +19,12 @@ pub struct CursorPos {
     column: u32,
 }
 
-/// Compiles Typst source code to a preview HTML document (pages rendered as inline SVGs)
+/// Compiles Typst source code and returns the preview layout (page hashes and
+/// sizes, cursor position). The SVG of the pages is fetched afterwards with
+/// `preview_pages`, only for the pages a preview shows.
 /// At most one compilation runs at a time. Pending requests are coalesced so
 /// only the latest source is compiled; older pending requests are dropped.
-/// `full` asks for every page instead of only the pages changed since the
-/// previous successful compile (used when a preview target starts empty).
+/// `prerender` lists the pages the caller shows: they are rendered right away.
 /// The compile root is the Rust-anchored project root when a project is open,
 /// otherwise the app data directory: the invoke arguments are not consulted.
 #[tauri::command]
@@ -32,7 +33,7 @@ pub async fn render_preview<R: Runtime + 'static>(
     state: tauri::State<'_, CompileState>,
     source: String,
     cursor: Option<CursorPos>,
-    full: bool,
+    prerender: Option<Vec<usize>>,
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     let cur = cursor.map(|c| (c.line_number, c.column));
@@ -41,7 +42,7 @@ pub async fn render_preview<R: Runtime + 'static>(
         root,
         source,
         cursor: cur,
-        full,
+        prerender: prerender.unwrap_or_default(),
         result_tx: tx,
     };
     state.request_tx.send(request).map_err(|_| {
@@ -66,6 +67,28 @@ pub async fn render_preview<R: Runtime + 'static>(
             end_column: None,
         }]
     })?
+}
+
+/// A page a preview wants to show: its index and the hash it expects there.
+#[derive(serde::Deserialize, Debug)]
+pub struct PageRequest {
+    index: usize,
+    hash: String,
+}
+
+/// Returns the SVG of the requested pages of the last compiled document
+/// (rendered in parallel when not cached). Pages whose hash no longer matches
+/// the last compile are skipped: the preview asks again with the new layout.
+/// Used by both the embedded preview and the external preview window, which
+/// fetches its pages itself instead of receiving them through the main window.
+#[tauri::command]
+pub async fn preview_pages(pages: Vec<PageRequest>) -> Vec<RenderedPage> {
+    let requests: Vec<(usize, String)> = pages.into_iter().map(|p| (p.index, p.hash)).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        catch_panic(|| compiler_preview_pages(&requests)).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Invalidates the file cache of the persistent preview world.

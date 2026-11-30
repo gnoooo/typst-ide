@@ -3,7 +3,8 @@
  *  Entry point for the dedicated preview window (`preview.html`).
  *
  *  This window has no editor: it listens for `preview:update` events emitted by
- *  the main window and renders the compiled pages into its own iframe (shared
+ *  the main window (the page layout) and renders the pages it shows into its
+ *  own iframe (shared
  *  render functions from `preview.js`). Its toolbar reuses the *exact* classes
  *  and ids of the main editor toolbar (zoom cluster + compile + save), and the
  *  same persisted webview zoom, so everything looks identical. Compile and save
@@ -114,18 +115,24 @@ async function main() {
 
   (async () => {
     await window.__TAURI__.event.listen("preview:update", (event) => {
-      const { pages = [], pageHashes = [], jumpPos = null, hasError = false, message = "" } =
+      const { pageHashes = [], pageSizes = [], jumpPos = null, hasError = false, message = "" } =
         event.payload ?? {};
       if (hasError) {
         showPreviewError(preview, frame, message);
         return;
       }
-      renderUpdate(frame, preview, pageHashes, pages, {
+      // Only the layout crosses the window boundary: this window fetches the
+      // SVG of the pages it shows itself (`preview_pages`).
+      renderUpdate(frame, preview, { pageHashes, pageSizes }, {
         jumpPos,
         autoFit: true,
         onZoomChange: syncZoomInput,
         onClickRegion: (page, x, y) => {
           window.__TAURI__.event.emit("preview:click", { page, x, y });
+        },
+        // Tell the main window which pages to prerender on the next compile.
+        onVisiblePages: (pages) => {
+          window.__TAURI__.event.emit("preview:visible", { pages });
         },
       });
     });

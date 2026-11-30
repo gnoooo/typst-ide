@@ -1,0 +1,200 @@
+/**
+ * tests/preview-lazy.test.js
+ *  Lazy (virtualized) preview pipeline.
+ *
+ *  A compile (`render_preview`) only returns the layout of the document (page
+ *  hashes and sizes). Each preview lays out sized placeholders and fetches the
+ *  SVG of the pages it shows whose hash changed (`preview_pages`). The
+ *  external preview window receives the layout only and fetches its own pages.
+ *
+ *  jsdom has no IntersectionObserver: every page counts as visible there.
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+
+const H = (c) => c.repeat(32);
+const A4 = [595.28, 841.89];
+
+/** Mocked `render_preview` result for the given page hashes. */
+function layoutOf(hashes) {
+  return {
+    page_hashes: hashes,
+    page_sizes: hashes.map(() => A4),
+    jump_pos: null,
+    timings: null,
+  };
+}
+
+const svgFor = (hash) => `<svg viewBox="0 0 595 842" data-h="${hash}"></svg>`;
+
+let dom;
+let invoke;
+let emit;
+let preview;
+let external;
+let listeners;
+let nextLayout;
+
+function installDom() {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+}
+
+/** Fresh modules + Tauri mocks; `render_preview` returns `nextLayout`. */
+async function setup() {
+  installDom();
+  nextLayout = layoutOf([H('a')]);
+  invoke = vi.fn(async (cmd, args) => {
+    if (cmd === 'render_preview') return nextLayout;
+    if (cmd === 'preview_pages') {
+      return args.pages.map(({ index, hash }) => ({ index, hash, svg: svgFor(hash) }));
+    }
+    if (cmd === 'ensure_preview_window') return true;
+    if (cmd === 'preview_window_status') return false;
+    return null;
+  });
+  emit = vi.fn(async () => {});
+  listeners = {};
+  dom.window.__TAURI__ = {
+    core: { invoke },
+    event: {
+      emit,
+      listen: vi.fn(async (name, cb) => {
+        listeners[name] = cb;
+        return () => {};
+      }),
+    },
+  };
+  vi.resetModules();
+  external = await import('../src/js/external-preview.js');
+  preview = await import('../src/js/preview.js');
+}
+
+const calls = (cmd) => invoke.mock.calls.filter(([c]) => c === cmd).map(([, args]) => args);
+
+function startPreview(frame = document.createElement('iframe'), previewEl = document.createElement('div')) {
+  preview.initPreview({
+    getSource: () => 'Hello world',
+    onChange: () => {},
+    preview: previewEl,
+    frame,
+  });
+}
+
+beforeEach(() => {
+  delete globalThis.window;
+});
+
+describe('external preview window', () => {
+  it('forwards only the layout, never SVG', async () => {
+    await setup();
+    await external.setExternalPreview(true);
+    startPreview();
+
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
+    const [name, payload] = emit.mock.calls[0];
+    expect(name).toBe('preview:update');
+    expect(payload).toEqual({ pageHashes: [H('a')], pageSizes: [A4], jumpPos: null });
+    expect(calls('preview_pages')).toHaveLength(0);
+  });
+
+  it('prerenders the pages the preview window reported as visible', async () => {
+    await setup();
+    await external.setExternalPreview(true);
+    startPreview();
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(1));
+    expect(calls('render_preview')[0].prerender).toEqual([]);
+
+    listeners['preview:visible']({ payload: { pages: [3, 4] } });
+    preview.forceCompile();
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(2));
+    expect(calls('render_preview')[1].prerender).toEqual([3, 4]);
+  });
+});
+
+describe('lazy page rendering', () => {
+  /** Iframe attached to the document (jsdom gives it a contentDocument). */
+  async function harness() {
+    await setup();
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 0; };
+    URL.createObjectURL = vi.fn(() => 'blob:preview-test');
+    URL.revokeObjectURL = vi.fn();
+    const frame = document.createElement('iframe');
+    const previewEl = document.createElement('div');
+    document.body.append(frame, previewEl);
+    // jsdom would navigate to the blob URL and drop the document body; the
+    // tests keep the initial about:blank document and fire `load` themselves.
+    Object.defineProperty(frame, 'src', { configurable: true, get: () => '', set: () => {} });
+    return { frame, previewEl };
+  }
+
+  /** Runs one render, completing the first-load navigation jsdom never does. */
+  async function render(frame, previewEl, hashes) {
+    const done = preview.renderUpdate(frame, previewEl, {
+      pageHashes: hashes,
+      pageSizes: hashes.map(() => A4),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    frame.dispatchEvent(new dom.window.Event('load'));
+    await done;
+    // Let the page fetch triggered by the layout finish.
+    await vi.waitFor(() => {
+      const divs = frame.contentDocument.querySelectorAll('.page');
+      expect([...divs].map((d) => d.querySelector('svg')?.dataset.h)).toEqual(hashes);
+    });
+    return [...frame.contentDocument.querySelectorAll('.page')];
+  }
+
+  it('lays out sized placeholders and fetches only changed pages', async () => {
+    const { frame, previewEl } = await harness();
+
+    const divs = await render(frame, previewEl, [H('a'), H('b'), H('c')]);
+    expect(divs).toHaveLength(3);
+    expect(divs[0].style.width).toBe('595.28pt');
+    expect(divs[0].style.height).toBe('841.89pt');
+    expect(calls('preview_pages').at(-1).pages.map((p) => p.index)).toEqual([0, 1, 2]);
+
+    // Only page 1 changed: only page 1 is fetched, the others keep their DOM.
+    const kept = divs[0].firstChild;
+    await render(frame, previewEl, [H('a'), H('d'), H('c')]);
+    expect(calls('preview_pages').at(-1).pages).toEqual([{ index: 1, hash: H('d') }]);
+    expect(frame.contentDocument.querySelector('.page').firstChild).toBe(kept);
+  });
+
+  it('adds and removes trailing pages without refetching the others', async () => {
+    const { frame, previewEl } = await harness();
+    await render(frame, previewEl, [H('a'), H('b')]);
+
+    await render(frame, previewEl, [H('a'), H('b'), H('e')]);
+    expect(calls('preview_pages').at(-1).pages).toEqual([{ index: 2, hash: H('e') }]);
+
+    const fetches = calls('preview_pages').length;
+    const divs = await render(frame, previewEl, [H('a')]);
+    expect(divs).toHaveLength(1);
+    expect(calls('preview_pages')).toHaveLength(fetches);
+  });
+
+  it('ignores pages of a superseded layout', async () => {
+    const { frame, previewEl } = await harness();
+    await render(frame, previewEl, [H('a')]);
+    // The backend answers with the hash of a newer compile than the one shown.
+    invoke.mockImplementationOnce(async () => [{ index: 0, hash: H('z'), svg: svgFor(H('z')) }]);
+    await render(frame, previewEl, [H('a')]);
+    expect(frame.contentDocument.querySelector('svg').dataset.h).toBe(H('a'));
+  });
+
+  it('navigates the iframe only once for concurrent first renders', async () => {
+    const { frame, previewEl } = await harness();
+    const layout = { pageHashes: [H('a')], pageSizes: [A4] };
+    const first = preview.renderUpdate(frame, previewEl, layout);
+    const second = preview.renderUpdate(frame, previewEl, layout);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+    frame.dispatchEvent(new dom.window.Event('load'));
+    await first;
+    await second;
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+});

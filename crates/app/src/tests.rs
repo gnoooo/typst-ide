@@ -190,6 +190,22 @@ fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
     PREVIEW_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Fetches every page of a preview layout through the `preview_pages` command,
+/// like a preview showing the whole document would.
+fn fetch_all_pages(
+    layout: &typst_ide_core::compiler::PreviewResult,
+) -> Vec<typst_ide_core::compiler::RenderedPage> {
+    let requests = layout
+        .page_hashes
+        .iter()
+        .enumerate()
+        .map(|(index, hash)| {
+            serde_json::from_value(serde_json::json!({ "index": index, "hash": hash })).unwrap()
+        })
+        .collect();
+    tauri::async_runtime::block_on(crate::commands::preview::preview_pages(requests))
+}
+
 #[test]
 fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
     let _guard = preview_test_lock();
@@ -200,19 +216,20 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.state::<CompileState>(),
         "Hello world".into(),
         None,
-        true,
+        Some(vec![0]),
     );
-    let pages = tauri::async_runtime::block_on(result)
+    let layout = tauri::async_runtime::block_on(result)
         .unwrap_or_else(|_| panic!("valid source should compile"));
-    assert!(!pages.pages.is_empty());
-    assert!(pages.pages[0].svg.starts_with("<svg"));
+    let pages = fetch_all_pages(&layout);
+    assert!(!pages.is_empty());
+    assert!(pages[0].svg.starts_with("<svg"));
 
     let errors = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
         app.handle().clone(),
         app.state::<CompileState>(),
         "#let : not valid".into(),
         None,
-        false,
+        None,
     ));
     match errors {
         Ok(_) => panic!("invalid source should not compile"),
@@ -262,7 +279,7 @@ fn preview_picks_up_image_rewritten_externally() {
             app.state::<CompileState>(),
             source.clone(),
             None,
-            false,
+            None,
         ));
         result.unwrap_or_else(|e| {
             panic!(
@@ -274,38 +291,30 @@ fn preview_picks_up_image_rewritten_externally() {
 
     std::fs::write(dir.path().join("img.png"), PNG_RED).unwrap();
     let v1 = render();
-    assert!(v1.pages[0].svg.contains(PNG_RED_B64));
+    let p1 = fetch_all_pages(&v1);
+    assert!(p1[0].svg.contains(PNG_RED_B64));
 
     // External rewrite of the image file in place, no invalidation command,
     // same world, same source. The staleness check must re-read the file.
     std::fs::write(dir.path().join("img.png"), PNG_BLUE).unwrap();
     let v2 = render();
-    assert!(v2.pages[0].svg.contains(PNG_BLUE_B64));
-    assert_ne!(v1.pages[0].hash, v2.pages[0].hash);
+    let p2 = fetch_all_pages(&v2);
+    assert!(p2[0].svg.contains(PNG_BLUE_B64));
+    assert_ne!(p1[0].hash, p2[0].hash);
 
     // Third compile with nothing changed: hash stays stable (memoization
-    // reuses the page, no spurious re-render), and no pages are re-sent.
+    // reuses the page, no spurious re-render).
     let v3 = render();
-    assert!(v3.pages.is_empty());
     assert_eq!(v2.page_hashes[0], v3.page_hashes[0]);
 
-    // A full request must resend every page even though nothing changed:
-    // this is the app-layer wiring of the `full` flag (CompileRequest → worker).
-    let v4 = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
-        app.handle().clone(),
-        app.state::<CompileState>(),
-        source.clone(),
-        None,
-        true,
-    ))
-    .unwrap_or_else(|e| {
-        panic!(
-            "full compile must succeed: {:?}",
-            e.iter().map(|d| &d.message).collect::<Vec<_>>()
-        )
-    });
-    assert_eq!(v4.pages.len(), v4.page_hashes.len());
-    assert!(!v4.pages.is_empty());
+    // A page requested with the hash of a superseded layout is not served.
+    let stale: Vec<crate::commands::preview::PageRequest> = vec![
+        serde_json::from_value(serde_json::json!({ "index": 0, "hash": v1.page_hashes[0] }))
+            .unwrap(),
+    ];
+    assert!(
+        tauri::async_runtime::block_on(crate::commands::preview::preview_pages(stale)).is_empty()
+    );
 }
 
 #[test]
@@ -353,7 +362,7 @@ fn preview_without_project_compiles_with_the_app_data_dir_root() {
         app.state::<CompileState>(),
         "Hello world".into(),
         None,
-        true,
+        None,
     ));
     let preview = result.unwrap_or_else(|e| {
         panic!(
@@ -361,8 +370,9 @@ fn preview_without_project_compiles_with_the_app_data_dir_root() {
             e.iter().map(|d| &d.message).collect::<Vec<_>>()
         )
     });
-    assert!(!preview.pages.is_empty());
-    assert!(preview.pages[0].svg.starts_with("<svg"));
+    let pages = fetch_all_pages(&preview);
+    assert!(!pages.is_empty());
+    assert!(pages[0].svg.starts_with("<svg"));
 
     // And the root used for that compile is the app data dir, not the cwd.
     let root = crate::commands::project_paths::compile_root(&handle);
