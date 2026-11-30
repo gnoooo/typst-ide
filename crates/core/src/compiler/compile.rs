@@ -899,13 +899,33 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = Some(dir.path().to_string_lossy().into_owned());
         compile_preview(root.as_deref(), "Hello", &[0]);
-        assert!(last_document().lock().unwrap().is_some());
+        assert!(
+            last_document()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+        );
 
         let err = catch_panic(|| panic!("boom")).unwrap_err();
         assert_eq!(err, "boom");
-        assert!(preview_world_cache().lock().unwrap().is_none());
-        assert!(last_document().lock().unwrap().is_none());
-        assert!(svg_cache().lock().unwrap().is_empty());
+        assert!(
+            preview_world_cache()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
+        );
+        assert!(
+            last_document()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
+        );
+        assert!(
+            svg_cache()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        );
 
         // The next compile rebuilds everything.
         let next = compile_preview(root.as_deref(), "Hello", &[]);
@@ -933,10 +953,12 @@ mod tests {
     #[test]
     fn prerendered_pages_are_cached_and_others_are_not_rendered() {
         let _guard = preview_test_lock();
+        // Other tests compile the same document and may have cached its pages.
+        reset_preview_state();
         let dir = tempdir().unwrap();
         let root = Some(dir.path().to_string_lossy().into_owned());
         let res = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo", &[1, 99]);
-        let cache = svg_cache().lock().unwrap();
+        let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
         let hashes: Vec<u128> = res
             .page_hashes
             .iter()
