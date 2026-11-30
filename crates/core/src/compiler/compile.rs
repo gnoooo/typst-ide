@@ -306,33 +306,118 @@ fn monaco_pos_to_byte(text: &str, line: u32, column: u32) -> usize {
     byte_pos
 }
 
-/// Search a single frame for the glyph whose `glyph.span.1` (offset within span)
-/// is closest to `target_offset`. Returns the distance and the position.
-fn best_glyph_in_frame(frame: &Frame, span: Span, target_offset: u16) -> Option<(u16, Point)> {
-    let mut best_global: Option<(u16, Point)> = None;
+/// Number of leaves tried on each side of the cursor when the node under it
+/// produced nothing visible (space, paragraph break, markup delimiter, label,
+/// code). The search is a single pass over the document whatever this is.
+const JUMP_NEIGHBOR_LEAVES: usize = 64;
 
-    for &(mut pos, ref item) in frame.items() {
-        if let FrameItem::Group(group) = item {
-            if let Some((dist, point)) = best_glyph_in_frame(&group.frame, span, target_offset) {
-                let candidate = (dist, pos + point.transform(group.transform));
-                if best_global.as_ref().is_none_or(|(d, _)| dist < *d) {
-                    best_global = Some(candidate);
-                }
-            }
-        } else if let FrameItem::Text(text) = item {
-            for glyph in &text.glyphs {
-                if glyph.span.0 == span {
-                    let dist = target_offset.abs_diff(glyph.span.1);
-                    if best_global.as_ref().is_none_or(|(d, _)| dist < *d) {
-                        best_global = Some((dist, pos));
-                    }
-                }
-                pos.x += glyph.x_advance.at(text.size);
-            }
+/// A source node the cursor may be shown at, by priority (lower is better).
+struct JumpCandidate {
+    rank: usize,
+    /// Offset inside the node the glyph should be closest to.
+    target: u16,
+}
+
+/// Hasher for span keys: a span is already a well-distributed 64-bit number,
+/// SipHash on every glyph of the document would cost more than the lookup.
+#[derive(Default)]
+struct SpanHasher(u64);
+
+impl std::hash::Hasher for SpanHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
         }
     }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
 
-    best_global
+type SpanMap<V> = HashMap<Span, V, std::hash::BuildHasherDefault<SpanHasher>>;
+
+/// Rendered occurrences of one candidate at its best offset distance. The same
+/// source text can be rendered several times: a heading also appears in the
+/// outline and in running headers.
+#[derive(Clone, Default)]
+struct JumpHits {
+    dist: u16,
+    places: Vec<(usize, Point)>,
+}
+
+/// Visits every visible item of `frame` (glyphs, images, shapes) whose span is
+/// a candidate and records, per candidate, the closest occurrences.
+/// `transform` maps `frame` coordinates to page coordinates.
+fn collect_jump_hits(
+    frame: &Frame,
+    transform: typst::layout::Transform,
+    page: usize,
+    candidates: &SpanMap<JumpCandidate>,
+    hits: &mut [Option<JumpHits>],
+) {
+    let offer = |hits: &mut [Option<JumpHits>], span: Span, offset: u16, pos: Point| {
+        let Some(candidate) = candidates.get(&span) else {
+            return;
+        };
+        let dist = candidate.target.abs_diff(offset);
+        let place = (page, pos.transform(transform));
+        match &mut hits[candidate.rank] {
+            Some(h) if dist > h.dist => {}
+            // Several glyphs of one occurrence share the distance (ligatures,
+            // shaping clusters): keep one place per page.
+            Some(h) if dist == h.dist => {
+                if h.places.last().is_none_or(|(p, _)| *p != page) {
+                    h.places.push(place);
+                }
+            }
+            slot => {
+                *slot = Some(JumpHits {
+                    dist,
+                    places: vec![place],
+                })
+            }
+        }
+    };
+    for (pos, item) in frame.items() {
+        let pos = *pos;
+        match item {
+            FrameItem::Group(group) => {
+                let inner =
+                    typst::layout::Transform::translate(pos.x, pos.y).pre_concat(group.transform);
+                collect_jump_hits(
+                    &group.frame,
+                    transform.pre_concat(inner),
+                    page,
+                    candidates,
+                    hits,
+                );
+            }
+            FrameItem::Text(text) => {
+                // Consecutive glyphs mostly come from the same node: skip the
+                // lookup while the span is one already known not to match.
+                let mut miss: Option<Span> = None;
+                let mut x = pos.x;
+                for glyph in &text.glyphs {
+                    let span = glyph.span.0;
+                    if miss != Some(span) {
+                        if candidates.contains_key(&span) {
+                            offer(hits, span, glyph.span.1, Point::new(x, pos.y));
+                        } else {
+                            miss = Some(span);
+                        }
+                    }
+                    x += glyph.x_advance.at(text.size);
+                }
+            }
+            FrameItem::Image(_, _, span) | FrameItem::Shape(_, span) => {
+                offer(hits, *span, 0, pos);
+            }
+            FrameItem::Link(..) | FrameItem::Tag(_) => {}
+        }
+    }
 }
 
 /// Find the exact rendered position of the cursor in the document.
@@ -340,41 +425,99 @@ fn best_glyph_in_frame(frame: &Frame, span: Span, target_offset: u16) -> Option<
 /// Unlike `typst_ide::jump_from_cursor` which matches by span identity only,
 /// this function also matches the byte offset *within* the span (`glyph.span.1`),
 /// giving precise cursor placement for multi-line text nodes that wrap across pages.
+/// It examines ALL pages and picks the *closest* glyph match, not the first
+/// page that happens to contain the span.
 ///
-/// Critically, it examines ALL pages and picks the *closest* glyph match by
-/// `glyph.span.1` distance, not the first page that happens to contain the span.
+/// While typing, the cursor is often on a node that renders nothing (after a
+/// space, on an empty line, on `=`, `*`, `]`, a label, a math identifier…).
+/// Candidates are then tried by priority: the leaves touching the cursor, their
+/// ancestors (an image call, a heading, a table), then the nearest leaves on
+/// each side, alternating. All candidates are matched in one pass.
+///
+/// When the chosen node is rendered several times (a heading in the outline
+/// and in running headers), the occurrence closest to the nearest node
+/// rendered only once (the surrounding text) wins.
 fn find_precise_cursor_position(
     document: &PagedDocument,
     source: &typst::syntax::Source,
     cursor: usize,
 ) -> Option<JumpPos> {
     let root = LinkedNode::new(source.root());
+    let before = root.leaf_at(cursor, Side::Before);
+    let after = root.leaf_at(cursor, Side::After);
+    let anchor = before.clone().or_else(|| after.clone())?;
 
-    let node = root
-        .leaf_at(cursor, Side::Before)
-        .filter(|n| matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText))
-        .or_else(|| {
-            root.leaf_at(cursor, Side::After)
-                .filter(|n| matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText))
-        })?;
-
-    let span = node.span();
-    let range = node.range();
-    let target_offset = cursor.saturating_sub(range.start) as u16;
-
-    // Search ALL pages, pick the one with the smallest glyph offset distance.
-    let mut best: Option<(u16, usize, Point)> = None;
-
-    for (page_idx, page) in document.pages().iter().enumerate() {
-        if let Some((dist, point)) = best_glyph_in_frame(&page.frame, span, target_offset) {
-            let is_better = best.as_ref().is_none_or(|(d, ..)| dist < *d);
-            if is_better {
-                best = Some((dist, page_idx, point));
-            }
+    let mut candidates: SpanMap<JumpCandidate> = SpanMap::default();
+    let mut add = |span: Span, target: usize| {
+        if span.is_detached() {
+            return;
+        }
+        let rank = candidates.len();
+        candidates.entry(span).or_insert(JumpCandidate {
+            rank,
+            target: target.min(u16::MAX as usize) as u16,
+        });
+    };
+    let offset_in = |node: &LinkedNode| cursor.saturating_sub(node.offset());
+    // A text leaf is the best anchor: prefer it whichever side it is on.
+    let not_text = |n: &LinkedNode| !matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText);
+    let mut touching: Vec<LinkedNode> = before.into_iter().chain(after).collect();
+    touching.sort_by_key(not_text);
+    for node in &touching {
+        add(node.span(), offset_in(node));
+    }
+    let mut parent = anchor.parent();
+    while let Some(node) = parent {
+        if !matches!(node.kind(), SyntaxKind::Markup) {
+            add(node.span(), 0);
+        }
+        parent = node.parent();
+    }
+    let (mut prev, mut next) = (anchor.prev_leaf(), anchor.next_leaf());
+    for _ in 0..JUMP_NEIGHBOR_LEAVES {
+        if let Some(node) = prev.take() {
+            add(node.span(), node.len());
+            prev = node.prev_leaf();
+        }
+        if let Some(node) = next.take() {
+            add(node.span(), 0);
+            next = node.next_leaf();
         }
     }
 
-    let (_, page_idx, point) = best?;
+    let mut hits: Vec<Option<JumpHits>> = vec![None; candidates.len()];
+    for (page_idx, page) in document.pages().iter().enumerate() {
+        collect_jump_hits(
+            &page.frame,
+            typst::layout::Transform::identity(),
+            page_idx,
+            &candidates,
+            &mut hits,
+        );
+    }
+
+    let mut ranked = hits.into_iter().flatten();
+    let best = ranked.next()?;
+    let (page_idx, point) = if best.places.len() == 1 {
+        best.places[0]
+    } else {
+        let reference = ranked.find(|h| h.places.len() == 1).map(|h| h.places[0]);
+        match reference {
+            Some((ref_page, ref_point)) => *best
+                .places
+                .iter()
+                .min_by(|(pa, a), (pb, b)| {
+                    let key = |p: usize, pt: &Point| {
+                        (p.abs_diff(ref_page), (pt.y - ref_point.y).to_pt().abs())
+                    };
+                    key(*pa, a)
+                        .partial_cmp(&key(*pb, b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap(),
+            None => best.places[0],
+        }
+    };
     Some(JumpPos {
         page: page_idx + 1,
         x: point.x.to_pt(),
@@ -942,6 +1085,61 @@ mod tests {
         let next = compile_preview(root.as_deref(), "Hello", &[]);
         assert_eq!(next.page_hashes.len(), 1);
         assert_eq!(catch_panic(|| 7).unwrap(), 7);
+    }
+
+    /// Jump position for the cursor at the given 1-based line and column.
+    fn jump_at(content: &str, line: u32, column: u32) -> Option<JumpPos> {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        compile_to_preview_html(Some(&root), content, Some((line, column)), &[])
+            .unwrap_or_else(|_| panic!("compile failed"))
+            .jump_pos
+    }
+
+    /// Page per paragraph: `First` on page 1, the test content on page 2.
+    fn on_page_two(body: &str) -> String {
+        format!("First\n#pagebreak()\n{body}")
+    }
+
+    #[test]
+    fn jump_follows_text_and_its_offset() {
+        let _guard = preview_test_lock();
+        let src = on_page_two("Hello wonderful world");
+        let start = jump_at(&src, 3, 1).expect("jump");
+        let end = jump_at(&src, 3, 22).expect("jump");
+        assert_eq!((start.page, end.page), (2, 2));
+        assert!(end.x > start.x + 50.0, "{} vs {}", start.x, end.x);
+    }
+
+    #[test]
+    fn jump_works_where_the_cursor_renders_nothing() {
+        let _guard = preview_test_lock();
+        // After a trailing space, on an empty line, in math, on a heading
+        // marker, after a closing bracket, on a label: all on page 2.
+        let cases: &[(&str, u32, u32)] = &[
+            ("Some text ", 3, 11),
+            ("Para one\n\n\nPara two", 4, 1),
+            ("Inline $x + y$ math", 3, 10),
+            ("= Heading", 3, 1),
+            ("Some #strong[bold] text", 3, 19),
+            ("$ a = b $ <eq>", 3, 13),
+        ];
+        for &(body, line, column) in cases {
+            let jump = jump_at(&on_page_two(body), line, column);
+            assert_eq!(jump.map(|j| j.page), Some(2), "{body:?} at {line}:{column}");
+        }
+    }
+
+    #[test]
+    fn jump_into_a_heading_skips_its_outline_and_header_copies() {
+        let _guard = preview_test_lock();
+        let src = "#set page(header: context {\n  let h = query(selector(heading).before(here()))\n  if h.len() > 0 { h.last().body }\n})\n#outline()\n#pagebreak()\nIntro text\n#pagebreak()\nMore text before\n= Target heading\nBody text\n#pagebreak()\nNext page";
+        // Line 10 is `= Target heading`; cursor inside "Target".
+        let jump = jump_at(src, 10, 5).expect("jump");
+        assert_eq!(
+            jump.page, 3,
+            "the heading itself, not the outline (1) or a header (4)"
+        );
     }
 
     #[test]
