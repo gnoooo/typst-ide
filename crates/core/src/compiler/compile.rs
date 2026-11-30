@@ -27,6 +27,15 @@ fn current_dir() -> String {
         .to_string()
 }
 
+/// Number of preview compiles a comemo cache entry survives without being hit.
+///
+/// Measured on a 313-page single-file document (examples/bench_preview.rs):
+/// every edit adds ~180 MB of memoized results, so 30 grew the process past
+/// 5.7 GB after 27 edits, while 2 stays around 1.2 GB with the same ~230 ms
+/// per keystroke (0 recompiles everything: 1.5 s). 2 rather than 1 leaves room
+/// for one unrelated compile (click-to-source, export) between two keystrokes.
+const COMEMO_MAX_AGE: usize = 2;
+
 // ## Persistent world cache ####################################################
 //
 // Keeps the TypstWrapperWorld alive between preview compilations.
@@ -458,13 +467,15 @@ pub fn compile_to_preview_html(
         // comemo automatically memoizes internal typst functions (eval, layout…) using
         // `Tracked<World>` access tracking. Because we reuse the same world with a stable
         // FileId (via Source::replace), comemo can reuse results for unchanged parts of the
-        // document. evict(30) keeps the cache bounded: entries not hit in 30 compilations
-        // are evicted, preventing unbounded memory growth.
+        // document. Each keystroke only reuses what the previous compile produced,
+        // so the cache keeps the results of the last COMEMO_MAX_AGE compiles (see
+        // there); it is evicted after failed compiles too, which are frequent
+        // while typing.
         let t_compile = Instant::now();
-        let document: PagedDocument = typst::compile(world as &_)
-            .output
-            .map_err(|errors| collect_diagnostics(&errors, world))?;
-        typst::comemo::evict(30);
+        let output = typst::compile(world as &_).output;
+        typst::comemo::evict(COMEMO_MAX_AGE);
+        let document: PagedDocument =
+            output.map_err(|errors| collect_diagnostics(&errors, world))?;
         let compile_ms = t_compile.elapsed().as_millis() as u64;
         tracing::debug!(
             compile_ms,
