@@ -105,6 +105,13 @@ pub struct TypstWrapperWorld {
 
     /// Datetime.
     time: time::OffsetDateTime,
+
+    /// Compilation generation, bumped by [`Self::begin_compile`] (and thus by
+    /// [`Self::reset_source`]) before every compilation. A cached file is
+    /// checked against the disk at most once per generation: comemo queries
+    /// `file()`/`source()` many times during one compilation, and each query
+    /// used to `stat` + open + read the file.
+    generation: u64,
 }
 
 impl TypstWrapperWorld {
@@ -128,7 +135,14 @@ impl TypstWrapperWorld {
                     .build(),
             ),
             files: Arc::new(Mutex::new(HashMap::new())),
+            generation: 0,
         }
+    }
+
+    /// Starts a new compilation: cached files will be checked against the disk
+    /// again (once each) the next time Typst asks for them.
+    pub fn begin_compile(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Replaces the main source content, keeping all other state (file cache, fonts, etc.).
@@ -141,6 +155,7 @@ impl TypstWrapperWorld {
     pub fn reset_source(&mut self, content: &str) {
         self.source.replace(content);
         self.time = time::OffsetDateTime::now_utc();
+        self.begin_compile();
     }
 
     /// Resets the file cache (imported files).
@@ -167,13 +182,21 @@ impl TypstWrapperWorld {
 #[derive(Clone, Debug)]
 struct FileEntry {
     bytes: Bytes,
+    /// Parsed source, kept across compilations so an unchanged imported or
+    /// included `.typ` file is not re-parsed (and re-hashed) on every keystroke.
     source: Option<Source>,
+    /// The bytes were re-read from disk since `source` was parsed: the next
+    /// `source()` call updates it in place with `Source::replace`, which
+    /// reparses incrementally and keeps the `FileId` stable for comemo.
+    source_stale: bool,
     /// `(len, mtime, edge sample hash)` of the file when it was read from disk.
     /// Used to detect files modified externally (scripts, other editors) while
     /// they are cached, so the persistent world never serves stale content.
     /// The sample hash matters on filesystems with coarse mtime resolution,
     /// where a same-length rewrite can keep `(len, mtime)` identical.
     fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+    /// Generation in which the entry was last validated against the disk.
+    checked: u64,
 }
 
 /// Size of the content edges hashed into the fingerprint (first and last
@@ -214,26 +237,51 @@ fn sample_from_file(path: &Path, len: u64) -> std::io::Result<u64> {
 impl FileEntry {
     fn new(
         bytes: Vec<u8>,
-        source: Option<Source>,
         fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+        checked: u64,
     ) -> Self {
         Self {
             bytes: Bytes::new(bytes),
-            source,
+            source: None,
+            source_stale: false,
             fingerprint,
+            checked,
         }
     }
 
+    /// Replaces the bytes after a re-read from disk. The parsed source is kept
+    /// (marked stale) so it can be updated incrementally.
+    fn refresh(
+        &mut self,
+        bytes: Vec<u8>,
+        fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+        checked: u64,
+    ) {
+        self.bytes = Bytes::new(bytes);
+        self.fingerprint = fingerprint;
+        self.checked = checked;
+        self.source_stale = self.source.is_some();
+    }
+
     fn source(&mut self, id: FileId) -> FileResult<Source> {
-        let source = if let Some(source) = &self.source {
-            source
-        } else {
-            let contents = std::str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
-            let contents = contents.trim_start_matches('\u{feff}');
-            let source = Source::new(id, contents.into());
-            self.source.insert(source)
+        let fresh = match &self.source {
+            Some(_) if !self.source_stale => None,
+            _ => {
+                let contents =
+                    std::str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
+                Some(contents.trim_start_matches('\u{feff}').to_owned())
+            }
         };
-        Ok(source.clone())
+        if let Some(text) = fresh {
+            match &mut self.source {
+                Some(source) => {
+                    source.replace(&text);
+                }
+                None => self.source = Some(Source::new(id, text)),
+            }
+            self.source_stale = false;
+        }
+        Ok(self.source.clone().expect("source was just set"))
     }
 
     /// Whether the cached bytes still match the current on-disk state.
@@ -258,62 +306,95 @@ impl FileEntry {
 }
 
 impl TypstWrapperWorld {
-    /// Helper to handle file requests.
-    ///
-    /// Requests will be either in packages or a local file.
-    ///
-    /// Cached entries are served only while a `stat` of the file (size + mtime)
-    /// matches the fingerprint captured at read time AND its edge sample hash
-    /// (first and last 4 KB) is unchanged, the belt against coarse-mtime
-    /// filesystems (see `is_current`). Files rewritten on disk (e.g. an image
-    /// regenerated by an external script) are re-read here, so callers never
-    /// see stale bytes from the persistent world.
-    ///
-    /// The real path is resolved **before** the cache lock is taken: resolving a
-    /// package path may download and unpack the package, and holding the `files`
-    /// mutex across network I/O would freeze preview, PDF export and
-    /// click-to-jump, which all wait on that lock.
-    fn file(&self, id: FileId) -> FileResult<FileEntry> {
-        let path = match id.root() {
+    /// Resolves the on-disk path of a file id. For packages this may download
+    /// and unpack the package, so it must be called without holding the
+    /// `files` lock (holding it across network I/O would freeze preview, PDF
+    /// export and click-to-jump, which all wait on that lock).
+    fn resolve_path(&self, id: FileId) -> FileResult<PathBuf> {
+        match id.root() {
             typst::syntax::VirtualRoot::Package(package) => {
                 // Fetching file from package (may download it on first use).
                 let package_dir = self.download_package(package)?;
                 id.vpath()
                     .realize(&package_dir)
-                    .map_err(|_| FileError::AccessDenied)?
+                    .map_err(|_| FileError::AccessDenied)
             }
-            typst::syntax::VirtualRoot::Project => {
-                // Fetching file from disk
-                id.vpath()
-                    .realize(&self.root)
-                    .map_err(|_| FileError::AccessDenied)?
-            }
-        };
+            typst::syntax::VirtualRoot::Project => id
+                .vpath()
+                .realize(&self.root)
+                .map_err(|_| FileError::AccessDenied),
+        }
+    }
 
+    /// Runs `f` on the up-to-date cache entry of `id`, reading the file from
+    /// disk when it is not cached or changed on disk.
+    ///
+    /// A cached entry is validated against the disk at most once per
+    /// compilation (see `generation`): a `stat` of the file (size + mtime)
+    /// must match the fingerprint captured at read time AND its edge sample
+    /// hash (first and last 4 KB) must be unchanged, the belt against
+    /// coarse-mtime filesystems (see `is_current`). Files rewritten on disk
+    /// (e.g. an image regenerated by an external script) are re-read on the
+    /// next compilation, so callers never see stale bytes from the persistent
+    /// world, while one compilation sees a consistent snapshot without
+    /// repeating the I/O for every comemo query.
+    fn with_entry<T>(
+        &self,
+        id: FileId,
+        f: impl FnOnce(&mut FileEntry) -> FileResult<T>,
+    ) -> FileResult<T> {
+        let path = self.resolve_path(id)?;
+        let generation = self.generation;
         let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
 
-        if let Some(entry) = files.get(&id) {
-            if entry.is_current(&path) {
-                return Ok(entry.clone());
+        let fresh = match files.get_mut(&id) {
+            Some(entry) if entry.checked == generation => true,
+            Some(entry) if entry.is_current(&path) => {
+                entry.checked = generation;
+                true
+            }
+            _ => false,
+        };
+
+        if !fresh {
+            let content = match std::fs::read(&path) {
+                Ok(content) => content,
+                Err(error) => {
+                    // Deleted (or unreadable) on disk: never serve the cache.
+                    files.remove(&id);
+                    return Err(FileError::from_io(error, &path));
+                }
+            };
+            let fingerprint = std::fs::metadata(&path)
+                .map(|meta| {
+                    (
+                        meta.len(),
+                        meta.modified().ok(),
+                        sample_from_bytes(&content),
+                    )
+                })
+                .ok();
+            match files.get_mut(&id) {
+                Some(entry) => entry.refresh(content, fingerprint, generation),
+                None => {
+                    files.insert(id, FileEntry::new(content, fingerprint, generation));
+                }
             }
         }
-        // Stale entry (or file deleted on disk): drop the cache hit and re-read.
-        files.remove(&id);
 
-        let content = std::fs::read(&path).map_err(|error| FileError::from_io(error, &path))?;
-        let fingerprint = std::fs::metadata(&path)
-            .map(|meta| {
-                (
-                    meta.len(),
-                    meta.modified().ok(),
-                    sample_from_bytes(&content),
-                )
-            })
-            .ok();
-        Ok(files
-            .entry(id)
-            .or_insert(FileEntry::new(content, None, fingerprint))
-            .clone())
+        f(files
+            .get_mut(&id)
+            .expect("entry was just validated or inserted"))
+    }
+
+    /// Bytes of a project or package file (see [`Self::with_entry`]).
+    fn file_bytes(&self, id: FileId) -> FileResult<Bytes> {
+        self.with_entry(id, |entry| Ok(entry.bytes.clone()))
+    }
+
+    /// Parsed source of a project or package file, cached in the entry.
+    fn file_source(&self, id: FileId) -> FileResult<Source> {
+        self.with_entry(id, |entry| entry.source(id))
     }
 
     /// Locates the package on disk and returns the system path of the unpacked
@@ -394,14 +475,6 @@ impl TypstWrapperWorld {
             .into_body()
             .read_to_vec()
             .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
-        // ???? ça a été changé du coup, possible que ça fonctionne plus
-        /*
-        avant:
-        response
-            .into_reader()
-            .read_to_end(&mut compressed_archives)
-            .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
-         */
 
         let raw_archive = zune_inflate::DeflateDecoder::new(&compressed_archive)
             .decode_gzip()
@@ -496,13 +569,13 @@ impl typst::World for TypstWrapperWorld {
         if id == self.source.id() {
             Ok(self.source.clone())
         } else {
-            self.file(id)?.source(id)
+            self.file_source(id)
         }
     }
 
     /// Accessing a specified file (non-file).
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        self.file(id).map(|file| file.bytes.clone())
+        self.file_bytes(id)
     }
 
     /// Accessing a specified font per index of font book.
@@ -611,6 +684,7 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::tempdir;
     use typst::syntax::{RootedPath, VirtualPath, VirtualRoot};
+    use typst::World;
 
     fn project_file_id(rel: &str) -> FileId {
         RootedPath::new(VirtualRoot::Project, VirtualPath::new(rel).unwrap()).intern()
@@ -649,21 +723,23 @@ mod tests {
     #[test]
     fn file_entries_are_re_read_when_disk_content_changes() {
         let dir = tempdir().unwrap();
-        let (world, img_path) = test_world(dir.path());
+        let (mut world, img_path) = test_world(dir.path());
         std::fs::write(&img_path, b"v1").unwrap();
         let id = project_file_id("img.png");
 
         let first = world.file(id).unwrap();
-        assert_eq!(&first.bytes[..], b"v1");
+        assert_eq!(&first[..], b"v1");
 
         // External rewrite, e.g. a script regenerating the image in place.
         // Use a different length so the (len, mtime) fingerprint always changes
         // even on filesystems with coarse mtime resolution (CI, tmpfs, NFS).
         std::fs::write(&img_path, b"version-2").unwrap();
 
-        // Same world, cache NOT reset: the staleness check must re-read it.
+        // Same world, cache NOT reset: the staleness check of the next
+        // compilation must re-read it.
+        world.begin_compile();
         let second = world.file(id).unwrap();
-        assert_eq!(&second.bytes[..], b"version-2");
+        assert_eq!(&second[..], b"version-2");
     }
 
     #[test]
@@ -675,18 +751,57 @@ mod tests {
 
         let first = world.file(id).unwrap();
         let second = world.file(id).unwrap();
-        assert_eq!(&first.bytes[..], &second.bytes[..]);
+        assert_eq!(&first[..], &second[..]);
+    }
+
+    #[test]
+    fn disk_is_checked_once_per_compilation() {
+        let dir = tempdir().unwrap();
+        let (mut world, img_path) = test_world(dir.path());
+        std::fs::write(&img_path, b"v1").unwrap();
+        let id = project_file_id("img.png");
+        assert_eq!(&world.file(id).unwrap()[..], b"v1");
+
+        // Within one compilation the snapshot stays consistent: no further
+        // disk access, even though the file changed meanwhile.
+        std::fs::write(&img_path, b"version-2").unwrap();
+        assert_eq!(&world.file(id).unwrap()[..], b"v1");
+
+        world.begin_compile();
+        assert_eq!(&world.file(id).unwrap()[..], b"version-2");
+    }
+
+    #[test]
+    fn imported_sources_are_parsed_once_and_updated_in_place() {
+        let dir = tempdir().unwrap();
+        let (mut world, _) = test_world(dir.path());
+        let path = dir.path().join("chapter.typ");
+        std::fs::write(&path, "= One").unwrap();
+        let id = project_file_id("chapter.typ");
+
+        let first = world.source(id).unwrap();
+        world.begin_compile();
+        let second = world.source(id).unwrap();
+        // Same parsed tree (Arc), not a fresh parse.
+        assert!(std::ptr::eq(first.root(), second.root()));
+
+        std::fs::write(&path, "= Two, longer").unwrap();
+        world.begin_compile();
+        let third = world.source(id).unwrap();
+        assert_eq!(third.text(), "= Two, longer");
+        assert_eq!(third.id(), id);
     }
 
     #[test]
     fn deleted_files_are_not_served_from_cache() {
         let dir = tempdir().unwrap();
-        let (world, img_path) = test_world(dir.path());
+        let (mut world, img_path) = test_world(dir.path());
         std::fs::write(&img_path, b"content").unwrap();
         let id = project_file_id("img.png");
         assert!(world.file(id).is_ok());
 
         std::fs::remove_file(&img_path).unwrap();
+        world.begin_compile();
         assert!(
             world.file(id).is_err(),
             "a file deleted on disk must not be served from the cache"
