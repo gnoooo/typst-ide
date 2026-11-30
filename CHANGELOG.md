@@ -9,12 +9,14 @@
 - **Responsiveness** : file, database, bibliography, template, theme and font commands no longer run on the UI thread; the marker scan reads Monaco's incremental tokens instead of re-tokenizing the whole document; external-change detection compares a size + mtime marker and no longer hashes the editor buffer every 2 s.
 - **Memory** : the compiler keeps the memoized results of the last 2 compiles instead of 30 (also after failed compiles). On a 313-page document the process peaked at 4+ GB after a few dozen edits; it now stays around 1.1 GB, with the same keystroke latency.
 - **Preview latency** : the debounce before a compile and the gap between compiles follow the measured cost of the last compile instead of the document size (a large document that compiles in ~230 ms no longer waits 500 ms).
+- **Preview images** : images are sent to the preview once, by URL, instead of being embedded in base64 in every page that shows them (~200 KB less per page with an image, an image reused on several pages is decoded once).
 - **Release builds** are optimized for speed (`opt-level = 3`) instead of size.
 
 ### Fixes
 
 - **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
 - **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) no longer stays blank or misses pages.
+- **Preview** : the preview also follows cursor moves that are not edits (arrows, clicks, search, go to line), without compiling.
 - **Preview** : the preview updates and follows the cursor while typing continuously. The compile debounce restarted on every keystroke, so nothing compiled until the user paused (8 s of typing on a 288-page document left the preview on the old page); a compile now starts at least every ~3 debounce delays (~0.7 s on that document).
 - **Preview** : the preview follows the cursor while typing in every context: after a space, on an empty line, in math, on a heading marker, a label or a closing bracket (no position was found there), and typing in a heading no longer jumps to the outline or a running header. It no longer recenters on every compile while the cursor position is already visible.
 - **Preview** : a Typst panic no longer closes the app: it is reported in the preview and the preview state is reset.
