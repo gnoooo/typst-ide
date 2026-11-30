@@ -34,7 +34,8 @@ export function isCommentToken(type) {
  * Converts Monaco `Token[][]` into comment spans.
  *
  * @param {Array<Array<{offset: number, type: string}>>} tokens  Per-line token arrays.
- * @param {string} text Source text (needed to recover token contents).
+ * @param {string|string[]} text Source text, or its lines (needed to recover
+ *   token contents).
  * @returns {Array<{line: number, col: number, text: string}>}
  *   One span per comment. `line`/`col` (1-based) point at the opening
  *   marker; `text` is the full comment (markers included, multi-line
@@ -42,7 +43,7 @@ export function isCommentToken(type) {
  */
 export function commentSpansFromTokens(tokens, text) {
   const spans = [];
-  const lines = text.split("\n");
+  const lines = Array.isArray(text) ? text : text.split("\n");
 
   // An unclosed `/*` block carried over from the previous line.
   let pending = null;
@@ -150,4 +151,66 @@ export function commentSpansFromBuffer(text) {
     // Fall through to the regex path.
   }
   return commentSpansFromText(text);
+}
+
+/** `StandardTokenType.Comment` in Monaco's encoded token metadata. */
+const STANDARD_COMMENT = 1;
+
+/**
+ * Comment spans of a Monaco model, from the tokens the model already keeps.
+ *
+ * `monaco.editor.tokenize(text)` (see `commentSpansFromBuffer`) re-tokenized
+ * the whole document from scratch on every rescan, on the UI thread. The
+ * model's own token store is updated incrementally as the user types (only
+ * the edited lines and the lines whose tokenizer state changed are
+ * re-tokenized), so reading it back is cheap even on large documents.
+ *
+ * Uses Monaco's model tokenization part (not in the public typings, hence the
+ * feature detection); falls back to `commentSpansFromBuffer` otherwise.
+ *
+ * @param {import('monaco-editor').editor.ITextModel} model
+ */
+export function commentSpansFromModel(model) {
+  if (!model) return [];
+  const part = model.tokenization;
+  if (!part?.getLineTokens || typeof model.getLinesContent !== "function") {
+    return commentSpansFromBuffer(model.getValue());
+  }
+  try {
+    const lineCount = model.getLineCount();
+    // No-op for lines already tokenized; completes the background pass
+    // for the rest (needed once, then incremental).
+    part.forceTokenization?.(lineCount);
+    const lines = model.getLinesContent();
+    const tokens = new Array(lineCount);
+    // A line without any comment token is reduced to one non-comment token:
+    // enough for commentSpansFromTokens to close a pending block comment.
+    const plain = [{ offset: 0, type: "other" }];
+    for (let i = 0; i < lineCount; i++) {
+      const lineTokens = part.getLineTokens(i + 1);
+      const count = lineTokens.getCount();
+      let hasComment = false;
+      for (let t = 0; t < count; t++) {
+        if (lineTokens.getStandardTokenType(t) === STANDARD_COMMENT) {
+          hasComment = true;
+          break;
+        }
+      }
+      if (!hasComment) {
+        tokens[i] = plain;
+        continue;
+      }
+      const line = new Array(count);
+      for (let t = 0; t < count; t++) {
+        line[t] = {
+          offset: lineTokens.getStartOffset(t),
+          type: lineTokens.getStandardTokenType(t) === STANDARD_COMMENT ? "comment" : "other",
+        };
+      }
+      tokens[i] = line;
+    }
+    return commentSpansFromTokens(tokens, lines);
+  } catch {
+    return commentSpansFromBuffer(model.getValue());
+  }
 }
