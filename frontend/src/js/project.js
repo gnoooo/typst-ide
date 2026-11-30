@@ -27,6 +27,22 @@ function notifyChange() {
     onChangeListeners.forEach(fn => fn(currentProject));
 }
 
+/** Listeners called after the autosave wrote a file: `fn({ path, hash })`. */
+const onSavedListeners = [];
+
+/**
+ * Registers `fn({ path, hash })`, called after every successful autosave with
+ * the FNV-1a hash of the written content (computed by `save_file` in Rust).
+ */
+export function onSaved(fn) {
+    onSavedListeners.push(fn);
+}
+
+/** Whether an autosave is being written right now. */
+export function isSaveInFlight() {
+    return _inFlightSave !== null;
+}
+
 export function getCurrentProject() {
     return currentProject;
 }
@@ -139,7 +155,10 @@ async function saveNow(content) {
     try {
         // Without a project the scratch content goes to {app-data}/draft.typ instead.
         const filePath = proj ? `${proj.path}/${proj.typFile}` : await draftFilePath();
-        await invoke('save_file', { path: filePath, content });
+        const hash = await invoke('save_file', { path: filePath, content });
+        if (typeof hash === 'string') {
+            onSavedListeners.forEach(fn => fn({ path: filePath, hash }));
+        }
         // Don't clear a pendingSave scheduled by a newer project while this stale save for the previous one was in flight.
         if (proj ? currentProject === proj : currentProject === null) {
             pendingSave = false;

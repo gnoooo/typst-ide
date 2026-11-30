@@ -449,7 +449,7 @@ fn remember_granted_project(conn: &rusqlite::Connection, dir: &std::path::Path, 
     let _ = history_db::add_entry(conn, &name, dir_path, true);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let path = check_in_roots(&app, &path)?;
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
@@ -457,9 +457,21 @@ pub fn read_file(app: tauri::AppHandle, path: String) -> Result<String, String> 
 
 /// Writes `content` to the file at `path`, creating intermediate directories if needed
 #[tauri::command]
-pub async fn save_file(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
+pub async fn save_file(
+    app: tauri::AppHandle,
+    path: String,
+    content: String,
+) -> Result<String, String> {
     let path = check_in_roots(&app, &path)?;
-    typst_ide_core::fs::write_atomic(path, content.as_bytes()).map_err(|e| e.to_string())
+    // Atomic write + fsync off the async runtime workers; returns the FNV-1a
+    // hash of the written content so the frontend's external-change detection
+    // never has to hash the editor buffer itself.
+    tauri::async_runtime::spawn_blocking(move || {
+        typst_ide_core::fs::write_atomic(path, content.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(fnv1a_hex(content.as_bytes()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Renames `old` to `new`, refusing to replace an existing destination.
@@ -507,7 +519,7 @@ fn rename_error_message(error: &std::io::Error, new_path: &Path) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_file(
     app: tauri::AppHandle,
     old_path: String,
@@ -530,7 +542,7 @@ pub struct FileEntry {
 
 /// Lists all files and directories recursively inside `dir_path`.
 /// Returns a flat list; the frontend builds the tree from relative paths.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_directory(app: tauri::AppHandle, dir_path: String) -> Result<Vec<FileEntry>, String> {
     let root = check_in_roots(&app, &dir_path)?;
     if !root.is_dir() {
@@ -612,6 +624,15 @@ fn collect_entries(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fnv1a_hex_matches_the_frontend_hash() {
+        // Same vectors as frontend/tests/file-hash.test.js.
+        assert_eq!(super::fnv1a_hex(b""), "811c9dc5");
+        assert_eq!(super::fnv1a_hex(b"a"), "e40c292c");
+        assert_eq!(super::fnv1a_hex(b"hello world"), "d58b3fa7");
+        assert_eq!(super::fnv1a_hex(b"foobar"), "bf9cf968");
+    }
     use super::FileEntry;
     use tauri::Manager;
 
@@ -1272,14 +1293,14 @@ mod tests {
 }
 
 /// Creates a directory (including parents if needed)
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_dir(app: tauri::AppHandle, dir_path: String) -> Result<(), String> {
     let dir_path = check_in_roots(&app, &dir_path)?;
     std::fs::create_dir_all(dir_path).map_err(|e| e.to_string())
 }
 
 /// Deletes a file or directory (recursively)
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_file_or_dir(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let p = check_in_roots(&app, &path)?;
     if p.is_dir() {
@@ -1293,19 +1314,39 @@ pub fn delete_file_or_dir(app: tauri::AppHandle, path: String) -> Result<(), Str
 /// Matches the JS implementation in `frontend/src/js/file-hash.js`.
 /// Used to detect external modifications of the file being edited;
 /// 32 bits are plenty for a couple of candidate states.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_hash(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let path = check_in_roots(&app, &path)?;
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(fnv1a_hex(&bytes))
+}
+
+/// FNV-1a 32-bit hash as 8 lowercase hex digits (same as the frontend's
+/// `hashText`, see frontend/src/js/file-hash.js).
+pub fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut hash: u32 = 0x811c9dc5;
-    for &b in &bytes {
+    for &b in bytes {
         hash = (hash ^ b as u32).wrapping_mul(0x01000193);
     }
-    Ok(format!("{hash:08x}"))
+    format!("{hash:08x}")
+}
+
+/// Cheap change marker of a file: `"<len>:<mtime ns>"`. The external-change
+/// poll compares it first and only hashes the file when it moved.
+#[tauri::command(async)]
+pub fn file_stat(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    let path = check_in_roots(&app, &path)?;
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Ok(format!("{}:{mtime}", meta.len()))
 }
 
 /// Reads an image file and returns it as a base64 data URL
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_image_as_base64(app: tauri::AppHandle, path: String) -> Result<String, String> {
     use base64::Engine;
     let p = check_in_roots(&app, &path)?;

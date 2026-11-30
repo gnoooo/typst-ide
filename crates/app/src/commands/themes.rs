@@ -198,25 +198,25 @@ pub(crate) fn write_theme_at(root: &Path, file: &str, payload: &str) -> Result<(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_themes_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = themes_root(&app)?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_themes(app: tauri::AppHandle) -> Result<Vec<ThemeFile>, String> {
     let root = themes_root(&app)?;
     list_themes_at(&root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_theme(app: tauri::AppHandle, file: String) -> Result<Option<String>, String> {
     let root = themes_root(&app)?;
     read_theme_at(&root, &file)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_theme(app: tauri::AppHandle, file: String, payload: String) -> Result<(), String> {
     let root = themes_root(&app)?;
     write_theme_at(&root, &file, &payload)

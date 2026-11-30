@@ -1,19 +1,31 @@
 /**
  * External-change detection for the currently open file.
  *
- * Periodically compares the FNV-1a 32-bit hash of the file on disk (via the
- * `file_hash` Tauri command) with the hash of the editor's content. When the
- * disk content differs from both the editor and our last known saved state,
- * the file was modified outside this IDE (e.g. in VSCode), two toolbar
- * buttons appear letting the user either save the editor content over the
- * external changes or reload the disk content.
+ * Periodically checks a cheap change marker of the file (`file_stat`: size +
+ * mtime, Rust side). Only when it moved is the file hashed (`file_hash`, FNV-1a
+ * 32-bit, also Rust side) and compared with the hash of what the autosave last
+ * wrote (`save_file` returns it, see `onSaved`). When the disk content differs
+ * from our last known saved state (and from the editor), the file was modified
+ * outside this IDE (e.g. in VSCode): two toolbar buttons appear letting the
+ * user either save the editor content over the external changes or reload the
+ * disk content.
+ *
+ * The editor buffer is only serialized and hashed in JS in that last, rare
+ * case: polling a large document every 2 s used to do it unconditionally on
+ * the UI thread.
  */
 
 import { t } from '../i18n/index.js';
 import { showConfirm } from './modal.js';
 import { showToast } from './toast.js';
 import { getEditor } from './editor.js';
-import { getCurrentProject, onProjectChange, notifySaveIndicator } from './project.js';
+import {
+    getCurrentProject,
+    isSaveInFlight,
+    notifySaveIndicator,
+    onProjectChange,
+    onSaved,
+} from './project.js';
 import { hashText } from './file-hash.js';
 
 const { invoke } = window.__TAURI__.core;
@@ -21,6 +33,10 @@ const { invoke } = window.__TAURI__.core;
 const POLL_INTERVAL_MS = 2000;
 
 let _lastSavedHash = null;
+/** `file_stat` marker of the file when it was last checked. */
+let _lastStat = null;
+/** A check is running (polls never overlap on a slow disk). */
+let _checking = false;
 
 function buttons() {
     return {
@@ -50,13 +66,24 @@ function currentFilePath() {
 }
 
 /**
- * Poll: compare disk hash with the editor content hash.
- * - no project            → hide buttons
- * - disk == editor        → saved up to date, update baseline, hide
- * - disk == lastSavedHash → only our own unsaved edits → hide
- * - otherwise             → external change → show buttons
+ * Poll:
+ * - no project                 → hide buttons
+ * - size + mtime unchanged     → nothing changed since the last check
+ * - disk == lastSavedHash      → our own save → hide
+ * - disk == editor             → saved up to date, update baseline, hide
+ * - otherwise                  → external change → show buttons
  */
 async function checkFileSync() {
+    if (_checking) return;
+    _checking = true;
+    try {
+        await _checkFileSync();
+    } finally {
+        _checking = false;
+    }
+}
+
+async function _checkFileSync() {
     const path = currentFilePath();
     if (!path) {
         setButtonsVisible(false);
@@ -66,26 +93,40 @@ async function checkFileSync() {
     const editor = getEditor();
     if (!editor || !editor.getModel()) return;
 
+    let stat;
     let diskHash;
     try {
+        stat = await invoke('file_stat', { path });
+        if (stat === _lastStat) return;
         diskHash = await invoke('file_hash', { path });
     } catch (_) {
         // File missing/unreadable on disk → cannot detect, hide
+        _lastStat = null;
         setButtonsVisible(false);
         return;
     }
+    // The project may have changed while awaiting. An autosave may also have
+    // written the file without having reported its hash yet (`onSaved`):
+    // decide on the next poll instead of flagging our own write.
+    if (path !== currentFilePath() || isSaveInFlight()) return;
+    _lastStat = stat;
 
-    const editorHash = hashText(editor.getValue());
-    _lastSavedHash ??= editorHash;
-
-    if (diskHash === editorHash) {
+    if (_lastSavedHash === null) {
+        // First check of a freshly opened file: the editor was loaded from it.
         _lastSavedHash = diskHash;
-        setButtonsVisible(false);
-        return;
     }
 
     if (diskHash === _lastSavedHash) {
-        // Only our own pending autosave, not an external change
+        // Our own save (or nothing changed): not an external change
+        setButtonsVisible(false);
+        return;
+    }
+
+    // Rare path: the disk moved away from what we saved. It may still hold
+    // exactly the editor content (written by another tool, or a save whose
+    // hash we did not see), only then is the buffer hashed in JS.
+    if (diskHash === hashText(editor.getValue())) {
+        _lastSavedHash = diskHash;
         setButtonsVisible(false);
         return;
     }
@@ -111,8 +152,7 @@ async function handleSave() {
     }
 
     try {
-        await invoke('save_file', { path, content: editor.getValue() });
-        _lastSavedHash = hashText(editor.getValue());
+        _lastSavedHash = await invoke('save_file', { path, content: editor.getValue() });
         notifySaveIndicator(false);
         showToast('success', t('filesync.saved'));
     } catch (err) {
@@ -143,6 +183,7 @@ async function handleReload() {
         const content = await invoke('read_file', { path });
         editor.setValue(content);
         _lastSavedHash = hashText(content);
+        _lastStat = null;
         showToast('success', t('filesync.reloaded'));
     } catch (err) {
         showToast('error', t('filesync.reload_error', { error: err }));
@@ -159,8 +200,13 @@ async function handleReload() {
 export function initFileSync() {
     setButtonsVisible(false);
 
+    onSaved(({ path, hash }) => {
+        if (path === currentFilePath()) _lastSavedHash = hash;
+    });
+
     onProjectChange(() => {
         _lastSavedHash = null;
+        _lastStat = null;
         // Recompute after the editor content has been set (next tick)
         setTimeout(checkFileSync, 0);
     });

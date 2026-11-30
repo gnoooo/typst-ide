@@ -113,7 +113,7 @@ pub async fn import_config() -> Result<Option<String>, String> {
 
 /// Collects everything the export file will contain: notes, history entries
 /// and the whole local templates tree.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn collect_export_data(
     notes_state: tauri::State<'_, NotesDbState>,
     history_state: tauri::State<'_, HistoryDbState>,
@@ -143,7 +143,7 @@ pub fn collect_export_data(
 /// canonicalizing version. They are re-linked right away against the project
 /// paths known to the history database, so the notes are visible without
 /// waiting for a restart (the startup migration only runs once per database).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_notes_data(
     state: tauri::State<'_, NotesDbState>,
     history_state: tauri::State<'_, HistoryDbState>,
@@ -182,7 +182,7 @@ fn import_notes_with_history(
 ///
 /// Re-links the notes of the imported projects that were still stored under an
 /// older id, so an imported configuration is immediately usable.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_history_data(
     state: tauri::State<'_, HistoryDbState>,
     notes_state: tauri::State<'_, NotesDbState>,
@@ -210,7 +210,7 @@ fn import_history_with_notes(
 /// Imports exported templates. Template names and file paths are validated
 /// (no traversal, no absolute paths); files that already exist are skipped,
 /// so nothing already present is ever overwritten.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_templates_data(
     app: tauri::AppHandle,
     templates: HashMap<String, HashMap<String, EncodedFile>>,

@@ -61,14 +61,14 @@ pub struct TemplateInfo {
 }
 
 /// Returns the absolute path of the templates root folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_templates_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = templates_root(&app)?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
 /// Lists every template in the templates directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_templates(app: tauri::AppHandle) -> Result<Vec<TemplateInfo>, String> {
     let root = templates_root(&app)?;
     let mut out = Vec::new();
@@ -93,7 +93,7 @@ pub fn list_templates(app: tauri::AppHandle) -> Result<Vec<TemplateInfo>, String
 /// Creates a new template directory with `lib.typ` (and optional `test.typ`),
 /// plus the `images/` and `fonts/` subfolders. Optional `images`/`fonts` lists
 /// contain absolute source paths copied into the corresponding subfolders.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_template(
     app: tauri::AppHandle,
     name: String,
@@ -128,7 +128,7 @@ pub struct TemplateContent {
 }
 
 /// Reads the content of `lib.typ` (and `test.typ` if present) for editing.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_template(app: tauri::AppHandle, name: String) -> Result<TemplateContent, String> {
     let dir = template_dir(&app, &name)?;
     if !dir.exists() {
@@ -141,7 +141,7 @@ pub fn read_template(app: tauri::AppHandle, name: String) -> Result<TemplateCont
 
 /// Updates the content of `lib.typ` and `test.typ` of an existing template.
 /// Passing `None` for `test_typ` removes any existing `test.typ`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_template(
     app: tauri::AppHandle,
     name: String,
@@ -157,7 +157,7 @@ pub fn update_template(
 }
 
 /// Renames a template directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_template(
     app: tauri::AppHandle,
     name: String,
@@ -184,7 +184,7 @@ pub fn rename_template(
 }
 
 /// Deletes a template directory and all its content.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_template(app: tauri::AppHandle, name: String) -> Result<(), String> {
     let dir = template_dir(&app, &name)?;
     if !dir.exists() {
@@ -199,7 +199,7 @@ pub fn delete_template(app: tauri::AppHandle, name: String) -> Result<(), String
 /// If the destination folder already exists and `overwrite` is true, it is
 /// removed first (re-inserting the template updates it in the project).
 /// Returns the path of the copied folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_template_to_project(
     app: tauri::AppHandle,
     template_name: String,

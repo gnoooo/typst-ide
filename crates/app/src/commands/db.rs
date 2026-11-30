@@ -11,7 +11,7 @@ use typst_ide_core::database::{
 // Notes
 
 /// Adds a note to the database
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_note(
     state: tauri::State<'_, NotesDbState>,
     title: String,
@@ -25,21 +25,21 @@ pub fn add_note(
 }
 
 /// Returns all notes
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_all_notes(state: tauri::State<'_, NotesDbState>) -> Result<Vec<Note>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     notes_db::get_all_notes(&conn).map_err(|e| e.to_string())
 }
 
 /// Returns all global notes (not linked to a project)
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_global_notes(state: tauri::State<'_, NotesDbState>) -> Result<Vec<Note>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     notes_db::get_global_notes(&conn).map_err(|e| e.to_string())
 }
 
 /// Returns all notes linked to a project path
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_project_notes(
     state: tauri::State<'_, NotesDbState>,
     project_path: String,
@@ -56,14 +56,14 @@ pub fn get_current_project_id(project_path: String) -> String {
 }
 
 /// Deletes a note by its ID
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_note(state: tauri::State<'_, NotesDbState>, note_id: String) -> Result<(), String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     notes_db::delete_note(&conn, &note_id).map_err(|e| e.to_string())
 }
 
 /// Updates a note by its ID
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_note(
     state: tauri::State<'_, NotesDbState>,
     note_id: String,
@@ -90,7 +90,7 @@ pub fn update_note(
 /// ################################################
 /// History DB
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_history_entry(
     state: tauri::State<'_, HistoryDbState>,
     name: String,
@@ -101,7 +101,7 @@ pub fn add_history_entry(
     Ok(inserted)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_history(
     state: tauri::State<'_, HistoryDbState>,
 ) -> Result<Vec<history_db::HistoryEntry>, String> {
@@ -117,7 +117,7 @@ pub fn get_history(
 /// or the canonical-path hash (the canonicalizing version). All of them are
 /// purged, so deleting a project whose folder is already gone (the path then
 /// canonicalizes differently, or not at all) cannot orphan its notes.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_history_entry(
     history_state: tauri::State<'_, HistoryDbState>,
     notes_state: tauri::State<'_, NotesDbState>,
@@ -131,7 +131,7 @@ pub fn delete_history_entry(
     history_db::delete_history_entry(&history_conn, &id).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_history_entry(
     state: tauri::State<'_, HistoryDbState>,
     id: String,

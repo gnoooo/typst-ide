@@ -59,7 +59,7 @@ fn system_families() -> &'static Vec<String> {
 }
 
 /// Checks whether a font family name is available on the system
-#[tauri::command]
+#[tauri::command(async)]
 pub fn font_exists(name: String) -> bool {
     let name = name.trim().to_lowercase();
     system_families().iter().any(|f| f.to_lowercase() == name)
@@ -68,7 +68,7 @@ pub fn font_exists(name: String) -> bool {
 /// Returns the closest matching font family name for a given input,
 /// using Levenshtein distance. Returns `None` if no close match is found
 /// (edit distance > 5 after normalisation).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn suggest_font(name: String) -> Option<String> {
     let families = system_families();
 
