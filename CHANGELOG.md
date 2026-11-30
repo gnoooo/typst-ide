@@ -14,6 +14,7 @@
 
 ### Fixes
 
+- **Toolbar** : the quick-access toolbar stays on one line in narrow windows (it wrapped onto 2 lines below ~750 px and 5 at 480 px): side groups keep their content width, buttons get tighter below 820 and 540 px, the zoom percentage field is hidden below 560 px, and the window can no longer be made narrower than 460 px.
 - **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
 - **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) no longer stays blank or misses pages.
 - **Preview** : the jump to the cursor lands on the right place when the window zoom is not 100 %. WebKitGTK scales `offsetTop` by the native webview zoom, so the preview stopped above the edit below 100 % (page 4 shown while typing on page 5) and below it above 100 %; the position is now measured from the page's client rect.

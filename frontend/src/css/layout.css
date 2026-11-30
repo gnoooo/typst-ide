@@ -8,9 +8,14 @@
     padding: 0 8px;
 }
 
+/* The side zones never shrink below their content (`max-content`): with a
+   plain `1fr auto 1fr` both sides got the same width although the left one
+   holds three times more buttons, so its buttons wrapped onto extra lines
+   below ~750 px. The zoom panel stays centered while there is room. */
 .toolbar-row {
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+    column-gap: 6px;
     align-items: center;
     flex-shrink: 0;
 }
@@ -20,7 +25,13 @@
    center zoom panel is hidden (external preview mode). */
 div.toolbar-row > span {
     grid-column: 1;
-    min-width: 0;
+    flex-wrap: nowrap;
+}
+
+/* Project / notes / files buttons: one non-wrapping group. */
+div.toolbar-row > span > span {
+    display: flex;
+    gap: 3px;
 }
 
 #preview-zoom-panel {
@@ -36,4 +47,45 @@ div.toolbar-row > span {
 div.toolbar-row > span,
 div.toolbar-row > #preview-manage-btn{
   gap: 3px;
+}
+
+/* Narrow windows: compact the toolbar instead of letting it wrap. */
+@media (max-width: 820px) {
+    .toolbar-row .tool-btn {
+        padding: 0 6px;
+    }
+    .toolbar-row {
+        column-gap: 3px;
+    }
+    div.toolbar-row > span,
+    div.toolbar-row > span > span,
+    div.toolbar-row > #preview-manage-btn {
+        gap: 2px;
+    }
+    #zoom-display {
+        padding: 0 2px;
+    }
+}
+
+/* Very narrow windows: drop the zoom percentage field (the -/+ buttons and
+   the auto-fit keep working) so the row still fits on one line. */
+@media (max-width: 560px) {
+    #zoom-display {
+        display: none !important;
+    }
+    #zoom-preview-out-btn {
+        border-right: none;
+    }
+}
+
+/* Narrowest windows (down to the 460 px window minimum): tighter buttons,
+   and while the external-change buttons are shown, the preview zoom panel
+   gives them its room (auto-fit still sizes the preview). */
+@media (max-width: 540px) {
+    .toolbar-row .tool-btn {
+        padding: 0 4px;
+    }
+    .toolbar-row:has(#file-sync-group:not([hidden])) #preview-zoom-panel {
+        display: none !important;
+    }
 }
