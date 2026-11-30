@@ -1355,6 +1355,56 @@ mod tests {
         assert_eq!(image.data.as_slice(), png.as_slice());
     }
 
+    /// The jump must land where Typst itself places content inserted at the
+    /// cursor (a `#metadata` marker), on the visual line of the cursor, not at
+    /// the start of the text node like `typst_ide::jump_from_cursor`: a text
+    /// node spans several wrapped lines, which put the preview lines above.
+    #[test]
+    fn jump_lands_on_the_line_of_the_cursor() {
+        use typst::foundations::Label;
+        use typst::introspection::Introspector;
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let para = "word ".repeat(400);
+        let base = format!("#set page(height: auto)\n{para}");
+        // Cursor after the 300th word, many wrapped lines below the start.
+        let offset = base.len() - para.len() + 300 * 5;
+        let marked = format!(
+            "{}#metadata(none)<probe>{}",
+            &base[..offset],
+            &base[offset..]
+        );
+        let world = create_world_with_root(&root, &marked);
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let label = Label::new(typst::utils::PicoStr::intern("probe")).unwrap();
+        let location = doc
+            .introspector()
+            .query_label(label)
+            .unwrap()
+            .location()
+            .unwrap();
+        let truth = doc.introspector().position(location).expect("position");
+
+        let world = create_world_with_root(&root, &base);
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let source = world.source(world.main()).unwrap();
+        let ours = find_precise_cursor_position(&doc, &source, offset).unwrap();
+        assert_eq!(ours.page, truth.page.get());
+        assert!(
+            (ours.y - truth.point.y.to_pt()).abs() < 1.0,
+            "ours {} vs typst {}",
+            ours.y,
+            truth.point.y.to_pt()
+        );
+        let ide = typst_ide::jump_from_cursor(&doc, &source, offset);
+        assert!(
+            ide.iter()
+                .all(|p| p.point.y.to_pt() < truth.point.y.to_pt() - 50.0),
+            "typst-ide jumps to the node start, lines above"
+        );
+    }
+
     #[test]
     fn layout_lists_every_page_with_its_size() {
         let _guard = preview_test_lock();
