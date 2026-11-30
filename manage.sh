@@ -85,6 +85,8 @@ ${BOLD}${CYAN_DIM}Usage:${NC}
                                                                                  (Windows y est cross-compilé en MSVC via cargo-xwin)
                                                      ${GREEN}--container-image${NC} ${YELLOW}<image>${NC}   image de base (défaut : ubuntu:22.04)
                                                      ${GREEN}--container-rebuild${NC}         reconstruit l'image de build sans cache
+                                                     ${GREEN}--quick${NC}                     build rapide pour machine modeste (sans LTO,
+                                                                                 codegen parallèle, incrémental ; binaire un peu moins rapide)
   $0 ${BLUE}fix-appimage${NC} [${YELLOW}chemin${NC}]     Rejoue le post-traitement AppImage (docs/appimage.md)
   $0 ${BLUE}flatpak-sources${NC}           Régénère les sources cargo/npm du manifeste Flatpak
   $0 ${BLUE}flatpak-build${NC}             Build + installe le Flatpak + lints (cache target/.flatpak-builder)
@@ -105,6 +107,7 @@ ${BOLD}${CYAN_DIM}Exemples:${NC}
   $0 build windows --container                   ${DIM}# idem mais MSVC via cargo-xwin (parité CI)${NC}
   $0 build appimage,deb,rpm,windows --container  ${DIM}# tout, comme la CI${NC}
   $0 build rust                                  ${DIM}# ancien comportement (frontend + cargo release)${NC}
+  $0 build appimage --quick                      ${DIM}# build local rapide (2 cœurs), pas pour une release publiée${NC}
   $0 clean --dry-run                             ${DIM}# montrer ce qui serait supprimé${NC}
   $0 clean build --yes                           ${DIM}# libérer les intermédiaires cargo${NC}
 
@@ -700,6 +703,18 @@ windows_prereqs_hint() {
   echo "    Debian : sudo apt install gcc-mingw-w64-x86-64 nsis  puis  rustup target add x86_64-pc-windows-gnu" >&2
 }
 
+# Build rapide (--quick) : surcharge le profil release de Cargo.toml par variables
+# d'environnement (lues par cargo, tauri build et le conteneur). Sans LTO et avec
+# codegen parallèle + incrémental, une recompilation ne reprend que le crate
+# modifié ; le binaire reste en opt-level 3. Les releases publiées (CI) gardent
+# le profil complet du Cargo.toml.
+enable_quick_build() {
+  export CARGO_PROFILE_RELEASE_LTO=off
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+  export CARGO_PROFILE_RELEASE_INCREMENTAL=true
+  echo "== Build rapide (--quick) : LTO désactivée, codegen-units=16, incrémental =="
+}
+
 # Build dans le conteneur de release (voir dev/scripts/build/Containerfile.ubuntu2204
 # et docs/appimage.md). Liste et target sont passés par variables d'environnement.
 build_in_container() {
@@ -744,6 +759,13 @@ build_in_container() {
     -e "BUNDLES=$list"
     -e "TARGET=$target"
     -e "CARGO_TARGET_DIR=/work/target/container"
+  )
+  # --quick : propage la surcharge du profil release dans le conteneur.
+  local v
+  for v in CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_INCREMENTAL; do
+    if [ -n "${!v:-}" ]; then run_args+=(-e "$v=${!v}"); fi
+  done
+  run_args+=(
     -e "DIST_DIR=/work/target/container/dist"
     "$tag"
     bash dev/scripts/build/in-container.sh
@@ -759,6 +781,7 @@ cmd_build() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --container)         use_container=1; shift ;;
+      --quick)             enable_quick_build; shift ;;
       --container-rebuild) rebuild=1; shift ;;
       --container-image)   image="${2:-}"; [ -n "$image" ] || die_code "$EXIT_USAGE" "--container-image attend une valeur"; shift 2 ;;
       --target)            target="${2:-}"; [ -n "$target" ] || die_code "$EXIT_USAGE" "--target attend une valeur"; shift 2 ;;
