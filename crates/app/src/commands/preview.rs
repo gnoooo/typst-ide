@@ -6,8 +6,9 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, PreviewResult, RenderedPage, catch_panic,
-    invalidate_preview_file_cache, preview_pages as compiler_preview_pages, resolve_click,
+    ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, catch_panic,
+    invalidate_preview_file_cache, preview_jump as compiler_preview_jump,
+    preview_pages as compiler_preview_pages, resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -89,6 +90,21 @@ pub async fn preview_pages(pages: Vec<PageRequest>) -> Vec<RenderedPage> {
     })
     .await
     .unwrap_or_default()
+}
+
+/// Preview position of the editor cursor in the last compiled document,
+/// without compiling: the preview follows cursor moves that are not edits
+/// (arrows, clicks, search). `None` before the first successful compile.
+#[tauri::command]
+pub async fn preview_jump(cursor: CursorPos) -> Option<JumpPos> {
+    tauri::async_runtime::spawn_blocking(move || {
+        catch_panic(|| compiler_preview_jump(cursor.line_number, cursor.column))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Invalidates the file cache of the persistent preview world.

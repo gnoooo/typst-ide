@@ -370,6 +370,7 @@ export function adaptiveThrottleGap(charCount, compileMs = null) {
  * @param {number}            [opts.debounceMs]   Base debounce (default: adaptive)
  * @param {function}          [opts.onDiagnostics] Monaco marker callback
  * @param {function}          [opts.getCursor]    Returns Monaco cursor position
+ * @param {function}          [opts.onCursorChange] Registers a callback on cursor moves
  * @param {boolean}           [opts.autoFit=true] Fit zoom on first render
  * @param {function}          [opts.onZoomChange] Called after zoom changes
  * @param {function}          [opts.getSourceLength] Returns char count without full serialization
@@ -393,11 +394,14 @@ export function initPreview(opts) {
     clearTimeout(_debounceTimer);
     _debounceTimer = undefined;
     _firstPendingEdit = null;
+    _editedSinceCompile = false;
+    clearTimeout(_cursorTimer);
     _lastCompileEnd = 0;
     _lastCompileMs = null;
     const { onChange, debounceMs } = opts;
 
     onChange(() => {
+        _editedSinceCompile = true;
         const autoCompile = document.getElementById('auto-compile');
         if (autoCompile && !autoCompile.checked) return;
         clearTimeout(_debounceTimer);
@@ -421,6 +425,13 @@ export function initPreview(opts) {
 
     // Pages shown by the external preview window: prerendered by the next
     // compile like the embedded preview's own visible pages.
+    // Cursor moves that are not edits (arrows, clicks, search): follow them
+    // from the last compiled document, without compiling.
+    opts.onCursorChange?.(() => {
+        clearTimeout(_cursorTimer);
+        _cursorTimer = setTimeout(_followCursor, CURSOR_FOLLOW_DELAY);
+    });
+
     window.__TAURI__.event?.listen?.('preview:visible', (event) => {
         const pages = event?.payload?.pages;
         if (Array.isArray(pages)) _externalVisible = pages;
@@ -504,6 +515,46 @@ let _debounceTimer;
 /** Time of the first edit not compiled yet (null when none is pending). */
 let _firstPendingEdit = null;
 
+/**
+ * Whether the editor content changed since the last compile read it. While
+ * true, the last compiled document does not match the editor: cursor moves are
+ * not followed from it (the coming compile jumps to the cursor anyway).
+ */
+let _editedSinceCompile = false;
+
+/** Delay before following a cursor move (coalesces key repeats). */
+const CURSOR_FOLLOW_DELAY = 80;
+
+/** @type {ReturnType<typeof setTimeout>|undefined} */
+let _cursorTimer;
+
+/**
+ * Scrolls the preview to the editor cursor using the last compiled document
+ * (`preview_jump`, no compile). Skipped while an edit is not compiled yet.
+ */
+async function _followCursor() {
+    if (!_opts || _editedSinceCompile) return;
+    const external = isExternalPreviewActive();
+    if (!external && !_frameInitialized) return;
+    const cursor = _opts.getCursor?.();
+    if (!cursor) return;
+    let jumpPos;
+    try {
+        jumpPos = await invoke('preview_jump', { cursor });
+    } catch (error) {
+        console.warn('[preview] preview_jump failed', error);
+        return;
+    }
+    // An edit made meanwhile gets its own jump from the next compile.
+    if (!jumpPos || _editedSinceCompile) return;
+    _lastJumpPos = jumpPos;
+    if (isExternalPreviewActive()) {
+        window.__TAURI__.event.emit('preview:jump', { jumpPos });
+    } else {
+        scrollToJumpPos(_opts.frame, _opts.preview, jumpPos);
+    }
+}
+
 /** Timestamp of the last compile completion (for throttle gap) */
 let _lastCompileEnd = 0;
 
@@ -549,6 +600,7 @@ async function _runCompile() {
     // Adding a requestAnimationFrame+setTimeout here was firing between GTK IME key events (e.g. between Shift keydown and a letter keydown),
     // corrupting WebKitGTK's input method state and causing the first Shift+Letter after a selection to be silently dropped
     const source = getSource();
+    _editedSinceCompile = false;
     _lastSourceLength = source.length;
     const start = performance.now();
     try {

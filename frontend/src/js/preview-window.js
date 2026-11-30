@@ -25,6 +25,7 @@ import {
   getPreviewZoom,
   zoomPreviewIn,
   zoomPreviewOut,
+  scrollToJumpPos,
 } from "./preview.js";
 
 async function main() {
@@ -135,6 +136,11 @@ async function main() {
           window.__TAURI__.event.emit("preview:visible", { pages });
         },
       });
+    });
+    // Cursor moves in the main editor (no compile): scroll to the position.
+    await window.__TAURI__.event.listen("preview:jump", (event) => {
+      const jumpPos = event.payload?.jumpPos;
+      if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
     });
     // Only announce readiness once the listener above is registered, so the
     // main window's forced recompile cannot be lost.

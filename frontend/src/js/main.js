@@ -170,6 +170,7 @@ async function main() {
     getSourceLength: () => editor.getModel()?.getValueLength() ?? 0,
     onChange: (cb) => editor.onDidChangeModelContent(cb),
     getCursor: () => editor.getPosition(),
+    onCursorChange: (cb) => editor.onDidChangeCursorPosition(cb),
     preview,
     frame,
     onDiagnostics: (diagnostics) => applyMonacoMarkers(editor, diagnostics),

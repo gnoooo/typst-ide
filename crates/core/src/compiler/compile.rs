@@ -72,6 +72,8 @@ fn svg_cache() -> &'static Mutex<HashMap<u128, String>> {
 #[derive(Clone)]
 struct LastDocument {
     source_hash: u64,
+    /// Main source the document was compiled from (cheap to clone).
+    source: typst::syntax::Source,
     document: Arc<PagedDocument>,
     page_hashes: Arc<Vec<u128>>,
 }
@@ -525,6 +527,35 @@ fn find_precise_cursor_position(
     })
 }
 
+/// Jump position of the editor cursor (Monaco 1-based line, UTF-16 column).
+fn jump_for_cursor(
+    document: &PagedDocument,
+    source: &typst::syntax::Source,
+    line: u32,
+    column: u32,
+) -> Option<JumpPos> {
+    let line_start = source
+        .lines()
+        .line_to_byte(line.saturating_sub(1) as usize)
+        .unwrap_or(0);
+    let offset = line_start + monaco_pos_to_byte(&source.text()[line_start..], 1, column);
+    find_precise_cursor_position(document, source, offset)
+}
+
+/// Jump position of the editor cursor in the last compiled preview document,
+/// without compiling: used when the cursor moves without an edit (arrows,
+/// clicks, search). `None` before the first successful compile.
+///
+/// Neither the world lock nor the document lock is held during the search,
+/// so it never waits for a running compile.
+pub fn preview_jump(line: u32, column: u32) -> Option<JumpPos> {
+    let last = last_document()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()?;
+    jump_for_cursor(&last.document, &last.source, line, column)
+}
+
 /// Warms the process-wide caches the first preview would otherwise pay for:
 /// the system font scan, the standard library and comemo's memoized results
 /// for an empty document. Called once on the preview worker thread at startup,
@@ -588,7 +619,7 @@ pub fn compile_to_preview_html(
     //    `invalidate_preview_file_cache` / `resolve_click` does not stall
     //    behind the whole compile+render pipeline.
     let t_world = Instant::now();
-    let (document, jump_pos, world_ms, compile_ms) = {
+    let (document, source, jump_pos, world_ms, compile_ms) = {
         let mut world_guard = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -629,17 +660,13 @@ pub fn compile_to_preview_html(
         let document = Arc::new(document);
 
         // Compute the preview jump position corresponding to the editor cursor
-        let jump_pos = cursor.and_then(|(line, col)| {
-            let source = world.source(world.main()).ok()?;
-            let line_start = source
-                .lines()
-                .line_to_byte(line.saturating_sub(1) as usize)
-                .unwrap_or(0);
-            let offset = line_start + monaco_pos_to_byte(&source.text()[line_start..], 1, col);
-            find_precise_cursor_position(&document, &source, offset)
-        });
+        let source = world
+            .source(world.main())
+            .unwrap_or_else(|_| typst::syntax::Source::detached(content));
+        let jump_pos =
+            cursor.and_then(|(line, col)| jump_for_cursor(&document, &source, line, col));
 
-        (document, jump_pos, world_ms, compile_ms)
+        (document, source, jump_pos, world_ms, compile_ms)
     };
 
     // 3. Hash pages (parallel), publish the document, prerender visible pages.
@@ -662,6 +689,7 @@ pub fn compile_to_preview_html(
 
     let last = LastDocument {
         source_hash: hash_source(content),
+        source,
         document: Arc::clone(&document),
         page_hashes: Arc::clone(&page_hashes),
     };
@@ -1140,6 +1168,21 @@ mod tests {
             jump.page, 3,
             "the heading itself, not the outline (1) or a header (4)"
         );
+    }
+
+    #[test]
+    fn preview_jump_matches_the_compile_jump_without_compiling() {
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        assert!(preview_jump(1, 1).is_none(), "nothing compiled yet");
+        let src = on_page_two("Hello wonderful world");
+        let compiled = jump_at(&src, 3, 10).expect("jump");
+        let moved = preview_jump(3, 10).expect("jump without compile");
+        assert_eq!(
+            (moved.page, moved.x, moved.y),
+            (compiled.page, compiled.x, compiled.y)
+        );
+        assert_eq!(preview_jump(1, 1).map(|j| j.page), Some(1));
     }
 
     #[test]

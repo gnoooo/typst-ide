@@ -51,6 +51,7 @@ async function setup() {
     if (cmd === 'preview_pages') {
       return args.pages.map(({ index, hash }) => ({ index, hash, svg: svgFor(hash) }));
     }
+    if (cmd === 'preview_jump') return { page: 1, x: 10, y: 20 };
     if (cmd === 'ensure_preview_window') return true;
     if (cmd === 'preview_window_status') return false;
     return null;
@@ -296,5 +297,47 @@ describe('compile scheduling while typing', () => {
     expect(preview.maxCompileWait(100)).toBe(400);
     expect(preview.maxCompileWait(230)).toBe(690);
     expect(preview.maxCompileWait(500)).toBe(1500);
+  });
+});
+
+describe('cursor follow without compiling', () => {
+  async function started() {
+    await setup();
+    await external.setExternalPreview(true);
+    const hooks = {};
+    preview.initPreview({
+      getSource: () => 'Hello world',
+      getCursor: () => ({ lineNumber: 1, column: 3 }),
+      onChange: (cb) => { hooks.change = cb; },
+      onCursorChange: (cb) => { hooks.cursor = cb; },
+      preview: document.createElement('div'),
+      frame: document.createElement('iframe'),
+      debounceMs: 200,
+    });
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(1));
+    await vi.waitFor(() => expect(emit).toHaveBeenCalled());
+    return hooks;
+  }
+  const jumpsEmitted = () => emit.mock.calls.filter(([name]) => name === 'preview:jump');
+
+  it('scrolls to a cursor moved without an edit, without compiling', async () => {
+    const hooks = await started();
+    hooks.cursor();
+    await vi.waitFor(() => expect(jumpsEmitted()).toHaveLength(1));
+    expect(calls('preview_jump')[0]).toEqual({ cursor: { lineNumber: 1, column: 3 } });
+    expect(jumpsEmitted()[0][1]).toEqual({ jumpPos: { page: 1, x: 10, y: 20 } });
+    expect(calls('render_preview')).toHaveLength(1);
+  });
+
+  it('leaves the jump to the coming compile after an edit', async () => {
+    const hooks = await started();
+    hooks.change();
+    hooks.cursor();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(calls('preview_jump')).toHaveLength(0);
+    // Once that compile has read the source, moves are followed again.
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(2));
+    hooks.cursor();
+    await vi.waitFor(() => expect(calls('preview_jump')).toHaveLength(1));
   });
 });
