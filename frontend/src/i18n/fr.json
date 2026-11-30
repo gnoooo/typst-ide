@@ -514,6 +514,7 @@
 
   "backend.preview.worker_not_running": "Le processus de compilation de l'aperçu n'est pas démarré",
   "backend.preview.result_dropped": "Le résultat de compilation de l'aperçu a été perdu",
+  "backend.preview.typst_panic": "Typst a planté pendant la compilation ({error}). L'aperçu a été réinitialisé, modifiez le document pour réessayer.",
   "backend.preview.window_title": "Typst IDE : Aperçu",
 
   "backend.portal.open_failed": "Impossible d'ouvrir {path} : {error}"

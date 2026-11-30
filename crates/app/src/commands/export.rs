@@ -1,6 +1,6 @@
 // PDF export commands
 
-use typst_ide_core::compiler::compile_to_pdf;
+use typst_ide_core::compiler::{catch_panic, compile_to_pdf};
 
 use crate::commands::project_paths::compile_root;
 use crate::i18n;
@@ -93,7 +93,8 @@ pub async fn export_pdf<R: Runtime + 'static>(
     };
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = compile_to_pdf(root.as_deref(), &source)?;
+        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), &source))
+            .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
         typst_ide_core::fs::write_atomic(dest, &bytes).map_err(|e| e.to_string())
     })
     .await

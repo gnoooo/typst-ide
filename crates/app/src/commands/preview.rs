@@ -6,7 +6,8 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, PreviewResult, invalidate_preview_file_cache, resolve_click,
+    ClickResult, DiagnosticInfo, PreviewResult, catch_panic, invalidate_preview_file_cache,
+    resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -100,7 +101,9 @@ pub async fn resolve_preview_click<R: Runtime + 'static>(
 ) -> Option<ClickResult> {
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        resolve_click(root.as_deref(), &source, page, x, y)
+        catch_panic(|| resolve_click(root.as_deref(), &source, page, x, y))
+            .ok()
+            .flatten()
     })
     .await
     .ok()?

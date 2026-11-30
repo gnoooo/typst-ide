@@ -222,6 +222,7 @@ pub const USED_KEYS: &[&str] = &[
     // preview
     "backend.preview.worker_not_running",
     "backend.preview.result_dropped",
+    "backend.preview.typst_panic",
     "backend.preview.window_title",
     // portal
     "backend.portal.open_failed",

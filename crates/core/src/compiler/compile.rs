@@ -78,6 +78,40 @@ fn last_document() -> &'static Mutex<Option<(u64, Arc<PagedDocument>)>> {
     LAST_DOCUMENT.get_or_init(|| Mutex::new(None))
 }
 
+/// Drops every process-wide preview cache (world, page baseline, SVGs, last
+/// document). Used after a Typst panic: the state left behind by a compile
+/// that unwound halfway is not trusted, the next compile starts from scratch.
+pub fn reset_preview_state() {
+    *preview_world_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    last_preview_hashes()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    svg_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    *last_document().lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Runs `f`, turning a panic (Typst does panic on some inputs) into an error
+/// carrying the panic message. The preview state is reset on panic (see
+/// [`reset_preview_state`]). Requires `panic = "unwind"` (release profile).
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        reset_preview_state();
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_owned());
+        tracing::error!(%message, "typst panicked, preview state reset");
+        message
+    })
+}
+
 /// Hash of the source text used to tag the last-compiled document cache.
 fn hash_source(content: &str) -> u64 {
     use std::collections::hash_map::DefaultHasher;
@@ -116,6 +150,21 @@ fn byte_to_line_col(text: &str, byte: usize) -> (u32, u32) {
     (line + 1, col + 1)
 }
 
+/// Same as [`byte_to_line_col`], using the line index Typst keeps for every
+/// `Source` (O(log n) instead of a scan of the text up to `byte`, which made
+/// diagnostics on large documents quadratic).
+fn source_byte_to_line_col(source: &typst::syntax::Source, byte: usize) -> (u32, u32) {
+    let lines = source.lines();
+    let byte = byte.min(lines.len_bytes());
+    let position = (|| {
+        let line = lines.byte_to_line(byte)?;
+        let line_start = lines.line_to_byte(line)?;
+        let col = lines.byte_to_utf16(byte)? - lines.byte_to_utf16(line_start)?;
+        Some((line as u32 + 1, col as u32 + 1))
+    })();
+    position.unwrap_or_else(|| byte_to_line_col(source.text(), byte))
+}
+
 /// Converts a slice of Typst diagnostics to serializable `DiagnosticInfo`s,
 /// resolving each span to a line/column position in the source.
 fn collect_diagnostics(
@@ -144,9 +193,8 @@ fn collect_diagnostics(
                     typst::syntax::DiagSpanKind::Range { range, .. } => range,
                     typst::syntax::DiagSpanKind::Detached => return None,
                 };
-                let text = source.text();
-                let (l, c) = byte_to_line_col(text, range.start);
-                let (el, ec) = byte_to_line_col(text, range.end);
+                let (l, c) = source_byte_to_line_col(&source, range.start);
+                let (el, ec) = source_byte_to_line_col(&source, range.end);
                 Some((l, c, el, ec))
             })();
 
@@ -444,7 +492,11 @@ pub fn compile_to_preview_html(
         // Compute the preview jump position corresponding to the editor cursor
         let jump_pos = cursor.and_then(|(line, col)| {
             let source = world.source(world.main()).ok()?;
-            let offset = monaco_pos_to_byte(source.text(), line, col);
+            let line_start = source
+                .lines()
+                .line_to_byte(line.saturating_sub(1) as usize)
+                .unwrap_or(0);
+            let offset = line_start + monaco_pos_to_byte(&source.text()[line_start..], 1, col);
             find_precise_cursor_position(&document, &source, offset)
         });
 
@@ -616,7 +668,7 @@ pub fn resolve_click(
         Jump::Url(_) | Jump::Position(_) => return None,
     };
     let source = world.source(file_id).ok()?;
-    let (line, column) = byte_to_line_col(source.text(), offset);
+    let (line, column) = source_byte_to_line_col(&source, offset);
     Some(ClickResult { line, column })
 }
 
@@ -741,6 +793,19 @@ mod tests {
     }
 
     #[test]
+    fn source_line_index_matches_the_text_scan() {
+        let text = "ab😀cd\nsecond line\n\nlast é";
+        let source = typst::syntax::Source::detached(text);
+        for byte in (0..=text.len()).filter(|&b| text.is_char_boundary(b)) {
+            assert_eq!(
+                source_byte_to_line_col(&source, byte),
+                byte_to_line_col(text, byte),
+                "byte {byte}"
+            );
+        }
+    }
+
+    #[test]
     fn resolve_click_maps_preview_click_to_source_position() {
         let _guard = preview_test_lock();
         // Mirrors the production flow: render_preview warms the persistent
@@ -806,6 +871,25 @@ mod tests {
         // The next compile must recover instead of panicking on the poison.
         let res = compile_to_preview_html(root.as_deref(), "Hello", None, false);
         assert!(res.is_ok(), "preview must survive a poisoned world cache");
+    }
+
+    #[test]
+    fn catch_panic_reports_the_message_and_resets_the_state() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        compile_preview(root.as_deref(), "Hello", true);
+        assert!(!last_preview_hashes().lock().unwrap().is_empty());
+
+        let err = catch_panic(|| panic!("boom")).unwrap_err();
+        assert_eq!(err, "boom");
+        assert!(preview_world_cache().lock().unwrap().is_none());
+        assert!(last_preview_hashes().lock().unwrap().is_empty());
+
+        // The next compile rebuilds everything and sends every page.
+        let next = compile_preview(root.as_deref(), "Hello", false);
+        assert_eq!(next.pages.len(), next.page_hashes.len());
+        assert_eq!(catch_panic(|| 7).unwrap(), 7);
     }
 
     #[test]
