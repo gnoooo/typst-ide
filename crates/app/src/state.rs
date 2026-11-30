@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
 use tokio::sync::oneshot;
-use typst_ide_core::compiler::{DiagnosticInfo, PreviewResult, compile_to_preview_html};
+use typst_ide_core::compiler::{DiagnosticInfo, PreviewResult, compile_to_preview_html, warm_up};
 
 /// Tauri-managed state for the notes database
 pub struct NotesDbState(pub Mutex<rusqlite::Connection>);
@@ -45,6 +45,9 @@ impl CompileState {
         let (request_tx, request_rx) = mpsc::channel::<CompileRequest>();
 
         thread::spawn(move || {
+            // Font scan + std library + comemo warm-up, off the UI thread and
+            // before the first request: the first preview starts warm.
+            warm_up();
             while let Ok(current) = request_rx.recv() {
                 // Drain every request that arrived while the previous compile
                 // was running; keep the latest and drop the stale ones.

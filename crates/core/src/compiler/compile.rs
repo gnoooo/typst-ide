@@ -5,6 +5,7 @@ use std::fs;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use rayon::prelude::*;
 use serde::Serialize;
 use std::num::NonZeroUsize;
 use typst::diag::{Severity, SourceDiagnostic};
@@ -334,6 +335,20 @@ fn find_precise_cursor_position(
     })
 }
 
+/// Warms the process-wide caches the first preview would otherwise pay for:
+/// the system font scan, the standard library and comemo's memoized results
+/// for an empty document. Called once on the preview worker thread at startup,
+/// so it never blocks the UI and the first real compile starts warm.
+pub fn warm_up() {
+    let t = Instant::now();
+    let world = create_default_world("");
+    let _ = typst::compile::<PagedDocument>(&world).output;
+    tracing::debug!(
+        warm_up_ms = t.elapsed().as_millis() as u64,
+        "preview warm-up done"
+    );
+}
+
 /// Creates a default world (paged target) with the given content
 pub fn create_default_world(content: &str) -> TypstWrapperWorld {
     TypstWrapperWorld::new(current_dir(), content.to_owned())
@@ -437,64 +452,83 @@ pub fn compile_to_preview_html(
     };
 
     // 3. Render pages to SVG (with per-page cache)
+    //
+    // Pages are independent: hashing and SVG rendering run in parallel on the
+    // rayon pool (one page per core). The SVG cache lock is only held for the
+    // lookups and the final insertion, never during rendering.
     let t_svg = Instant::now();
-    let mut svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
-    let last_hashes = last_preview_hashes()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let mut all_hashes: Vec<u128> = Vec::with_capacity(document.pages().len());
-    let mut changed_pages: Vec<RenderedPage> = Vec::new();
-    let length_changed = last_hashes.len() != document.pages().len();
+    let pages = document.pages();
+    let all_hashes: Vec<u128> = pages.par_iter().map(typst_utils::hash128).collect();
 
-    for (i, page) in document.pages().iter().enumerate() {
-        let hash = typst_utils::hash128(page);
-        all_hashes.push(hash);
+    // Pages to send: every page on a full render, otherwise the pages whose
+    // hash differs from the one at the same index in the previous compile.
+    // Pages appended or removed at the end do not resend the whole document:
+    // the frontend adds/removes trailing divs from `page_hashes`.
+    let wanted: Vec<usize> = {
+        let last_hashes = last_preview_hashes()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        (0..pages.len())
+            .filter(|&i| full || last_hashes.get(i) != Some(&all_hashes[i]))
+            .collect()
+    };
 
-        // A full render returns every page even when its hash matches the
-        // previous compile: the receiver may have missed the earlier payload
-        // entirely. The SVG cache below still avoids re-rendering it.
-        if full || length_changed || last_hashes.get(i) != Some(&hash) {
-            let t_page = Instant::now();
-            let cached = svg_guard.contains_key(&hash);
-            let svg = svg_guard
-                .entry(hash)
-                .or_insert_with(|| {
-                    let t_render = Instant::now();
-                    let svg = typst_svg::svg(
-                        page,
-                        &typst_svg::SvgOptions {
-                            render_bleed: false,
-                            pretty: false,
-                        },
-                    );
-                    tracing::debug!(
-                        page_index = i,
-                        render_ms = t_render.elapsed().as_millis() as u64,
-                        "rendered page svg"
-                    );
-                    svg
-                })
-                .clone();
+    let missing: Vec<usize> = {
+        let svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        let mut seen = std::collections::HashSet::new();
+        wanted
+            .iter()
+            .copied()
+            .filter(|&i| !svg_guard.contains_key(&all_hashes[i]) && seen.insert(all_hashes[i]))
+            .collect()
+    };
+
+    let rendered: Vec<(u128, String)> = missing
+        .par_iter()
+        .map(|&i| {
+            let t_render = Instant::now();
+            let svg = typst_svg::svg(
+                &pages[i],
+                &typst_svg::SvgOptions {
+                    render_bleed: false,
+                    pretty: false,
+                },
+            );
             tracing::debug!(
                 page_index = i,
-                cache_hit = cached,
-                total_ms = t_page.elapsed().as_millis() as u64,
-                "page svg ready"
+                render_ms = t_render.elapsed().as_millis() as u64,
+                "rendered page svg"
             );
-            changed_pages.push(RenderedPage {
-                index: i,
-                svg,
-                hash: format!("{hash:032x}"),
-            });
-        }
-    }
-    drop(last_hashes);
+            (all_hashes[i], svg)
+        })
+        .collect();
 
-    // Evict SVG cache entries for pages no longer in this document.
-    let current_hashes: std::collections::HashSet<u128> = all_hashes.iter().copied().collect();
-    svg_guard.retain(|k, _| current_hashes.contains(k));
-    drop(svg_guard);
+    let changed_pages: Vec<RenderedPage> = {
+        let mut svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        svg_guard.extend(rendered);
+        let changed = wanted
+            .iter()
+            .filter_map(|&i| {
+                let hash = all_hashes[i];
+                svg_guard.get(&hash).map(|svg| RenderedPage {
+                    index: i,
+                    svg: svg.clone(),
+                    hash: format!("{hash:032x}"),
+                })
+            })
+            .collect();
+        // Evict SVG cache entries for pages no longer in this document.
+        let current_hashes: std::collections::HashSet<u128> = all_hashes.iter().copied().collect();
+        svg_guard.retain(|k, _| current_hashes.contains(k));
+        changed
+    };
     let svg_ms = t_svg.elapsed().as_millis() as u64;
+    tracing::debug!(
+        wanted = wanted.len(),
+        rendered = missing.len(),
+        svg_ms,
+        "page svgs ready"
+    );
 
     // Remember what we sent so the next compile can return only changed pages.
     *last_preview_hashes()
@@ -772,6 +806,30 @@ mod tests {
         // The next compile must recover instead of panicking on the poison.
         let res = compile_to_preview_html(root.as_deref(), "Hello", None, false);
         assert!(res.is_ok(), "preview must survive a poisoned world cache");
+    }
+
+    #[test]
+    fn appended_page_is_sent_alone() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let two = "One\n#pagebreak()\nTwo";
+        let three = "One\n#pagebreak()\nTwo\n#pagebreak()\nThree";
+
+        let first = compile_preview(root.as_deref(), two, true);
+        assert_eq!(first.page_hashes.len(), 2);
+
+        // A page appended at the end must not resend the unchanged pages.
+        let second = compile_preview(root.as_deref(), three, false);
+        assert_eq!(second.page_hashes.len(), 3);
+        assert_eq!(&second.page_hashes[..2], &first.page_hashes[..]);
+        let indices: Vec<usize> = second.pages.iter().map(|p| p.index).collect();
+        assert_eq!(indices, vec![2]);
+
+        // Removing it sends nothing: the frontend drops the trailing div.
+        let third = compile_preview(root.as_deref(), two, false);
+        assert_eq!(third.page_hashes, first.page_hashes);
+        assert!(third.pages.is_empty());
     }
 
     #[test]

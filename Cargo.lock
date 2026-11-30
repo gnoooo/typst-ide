@@ -811,6 +811,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "pdf-extract",
+ "rayon",
  "regex",
  "rusqlite",
  "serde",

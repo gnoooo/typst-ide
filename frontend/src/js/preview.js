@@ -101,9 +101,10 @@ function _yieldToEventLoop() {
 
 /**
  * Applies an incremental DOM update to the preview iframe.
- * `changedPages` contains only pages whose hash changed since the last compile,
- * each with its 0-based index. `pageHashes` is the ordered list of all page
- * hashes and drives adding/removing divs when the page count changes.
+ * `changedPages` contains only pages whose hash changed since the last compile
+ * (compared index by index), each with its 0-based index. `pageHashes` is the
+ * ordered list of all page hashes and drives adding/removing trailing divs
+ * when the page count changes.
  *
  * The update is chunked: after every ~8ms of synchronous DOM work the event
  * loop gets a chance to run, so keyboard input is processed between pages
@@ -126,36 +127,32 @@ async function _applyIncrementalUpdate(frame, pageHashes, changedPages) {
     const existingDivs = Array.from(doc.querySelectorAll('.page'));
     let lastYield = performance.now();
 
-    if (pageHashes.length !== existingDivs.length) {
-        // Page count changed: the backend sends all pages; rebuild the body.
-        doc.body.innerHTML = '';
-        for (const { svg } of changedPages) {
-            if (generation !== _frameGeneration) return;
-            const div = doc.createElement('div');
-            div.className = 'page';
+    // Page count changed: only trailing divs are added or removed. The backend
+    // diffs page by page (same index, different hash), so appended pages are
+    // always part of `changedPages` and the other pages keep their DOM.
+    for (let i = existingDivs.length - 1; i >= pageHashes.length; i--) {
+        existingDivs[i].remove();
+    }
+    existingDivs.length = Math.min(existingDivs.length, pageHashes.length);
+    for (let i = existingDivs.length; i < pageHashes.length; i++) {
+        const div = doc.createElement('div');
+        div.className = 'page';
+        doc.body.appendChild(div);
+        existingDivs.push(div);
+    }
+
+    // Patch only the divs whose content changed.
+    for (const { index, svg } of changedPages) {
+        if (generation !== _frameGeneration) return;
+        const div = existingDivs[index];
+        if (div) {
             div.innerHTML = svg + '\n';
-            doc.body.appendChild(div);
-            const now = performance.now();
-            if (now - lastYield > DOM_WRITE_BUDGET_MS) {
-                await _yieldToEventLoop();
-                lastYield = performance.now();
-                if (generation !== _frameGeneration) return;
-            }
         }
-    } else {
-        // Same page count: patch only the divs whose content changed.
-        for (const { index, svg } of changedPages) {
+        const now = performance.now();
+        if (now - lastYield > DOM_WRITE_BUDGET_MS) {
+            await _yieldToEventLoop();
+            lastYield = performance.now();
             if (generation !== _frameGeneration) return;
-            const div = existingDivs[index];
-            if (div) {
-                div.innerHTML = svg + '\n';
-            }
-            const now = performance.now();
-            if (now - lastYield > DOM_WRITE_BUDGET_MS) {
-                await _yieldToEventLoop();
-                lastYield = performance.now();
-                if (generation !== _frameGeneration) return;
-            }
         }
     }
 
