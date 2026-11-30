@@ -303,13 +303,23 @@ const THROTTLE_GAP_MIN = 100;
 /** Maximum gap between end of one compile and start of the next (ms, large docs) */
 const THROTTLE_GAP_MAX = 400;
 
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
 /**
- * Returns a debounce delay that scales with document size
+ * Returns the debounce delay before a compile.
  *
- * Small docs (< 5k chars) = 100ms\
- * Large docs (50k+) = 500ms
+ * Once a compile has run, the delay follows its measured cost (compile + IPC
+ * + DOM update, see `_lastCompileMs`): there is no point in compiling more
+ * often than a compile takes, and a fast machine should not wait as long as a
+ * slow one. A 300-page document compiling in ~230 ms waits ~230 ms instead of
+ * the 500 ms its size alone would give. Before the first compile, it scales
+ * with document size: small docs (< 5k chars) 100 ms, large docs (50k+) 500 ms.
+ *
+ * @param {number} charCount
+ * @param {number|null} [compileMs] Cost of the last compile, if known
  */
-function adaptiveDebounce(charCount) {
+export function adaptiveDebounce(charCount, compileMs = null) {
+    if (compileMs != null) return clamp(Math.round(compileMs), DEBOUNCE_MIN, DEBOUNCE_MAX);
     if (charCount <= DEBOUNCE_THRESHOLD) return DEBOUNCE_MIN;
     if (charCount >= DEBOUNCE_CEIL) return DEBOUNCE_MAX;
     const ratio = (charCount - DEBOUNCE_THRESHOLD) / (DEBOUNCE_CEIL - DEBOUNCE_THRESHOLD);
@@ -321,9 +331,14 @@ function adaptiveDebounce(charCount) {
  *
  * On large documents each compile cycle (compile + IPC + DOM write) is heavy;
  * a longer gap lets the webview stay responsive while typing continuously.
- * Small docs keep the short gap so the preview stays snappy.
+ * Small docs keep the short gap so the preview stays snappy. Once a compile
+ * has run, the gap is half its measured cost (same bounds).
+ *
+ * @param {number} charCount
+ * @param {number|null} [compileMs] Cost of the last compile, if known
  */
-function adaptiveThrottleGap(charCount) {
+export function adaptiveThrottleGap(charCount, compileMs = null) {
+    if (compileMs != null) return clamp(Math.round(compileMs / 2), THROTTLE_GAP_MIN, THROTTLE_GAP_MAX);
     if (charCount <= DEBOUNCE_THRESHOLD) return THROTTLE_GAP_MIN;
     if (charCount >= DEBOUNCE_CEIL) return THROTTLE_GAP_MAX;
     const ratio = (charCount - DEBOUNCE_THRESHOLD) / (DEBOUNCE_CEIL - DEBOUNCE_THRESHOLD);
@@ -364,6 +379,7 @@ export function initPreview(opts) {
     _pendingRun = false;
     _debounceTimer = undefined;
     _lastCompileEnd = 0;
+    _lastCompileMs = null;
     const { onChange, debounceMs } = opts;
 
     onChange(() => {
@@ -373,7 +389,8 @@ export function initPreview(opts) {
         // Use explicit debounceMs if provided, otherwise adapt to document size
         // getSourceLength() avoids a full getValue() serialization for the length
         const delay = debounceMs ?? adaptiveDebounce(
-            opts.getSourceLength ? opts.getSourceLength() : (_lastSourceLength ?? 0)
+            opts.getSourceLength ? opts.getSourceLength() : (_lastSourceLength ?? 0),
+            _lastCompileMs
         );
         _debounceTimer = setTimeout(scheduleCompile, delay);
     });
@@ -463,6 +480,9 @@ let _debounceTimer;
 /** Timestamp of the last compile completion (for throttle gap) */
 let _lastCompileEnd = 0;
 
+/** Wall-clock cost of the last compile in ms (null before the first one) */
+let _lastCompileMs = null;
+
 // ### Compile scheduler ########################################################
 
 function scheduleCompile() {
@@ -487,7 +507,7 @@ async function _runCompile() {
     }
 
     // Enforce a minimum gap between compiles so Monaco can breathe
-    const gap = adaptiveThrottleGap(_lastSourceLength ?? 0);
+    const gap = adaptiveThrottleGap(_lastSourceLength ?? 0, _lastCompileMs);
     const sinceLast = performance.now() - _lastCompileEnd;
     if (_lastCompileEnd > 0 && sinceLast < gap) {
         setTimeout(_runCompile, gap - sinceLast);
@@ -503,11 +523,13 @@ async function _runCompile() {
     // corrupting WebKitGTK's input method state and causing the first Shift+Letter after a selection to be silently dropped
     const source = getSource();
     _lastSourceLength = source.length;
+    const start = performance.now();
     try {
         await _doCompile(source, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError);
     } finally {
         _compileRunning = false;
         _lastCompileEnd = performance.now();
+        _lastCompileMs = _lastCompileEnd - start;
         if (_pendingRun) {
             _pendingRun = false;
             // Yield a frame so Monaco can render buffered keystrokes before next compile

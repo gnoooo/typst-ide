@@ -198,3 +198,21 @@ describe('lazy page rendering', () => {
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('adaptive debounce', () => {
+  it('follows the document size before the first compile', async () => {
+    await setup();
+    expect(preview.adaptiveDebounce(1_000)).toBe(100);
+    expect(preview.adaptiveDebounce(1_000_000)).toBe(500);
+    expect(preview.adaptiveThrottleGap(1_000_000)).toBe(400);
+  });
+
+  it('follows the measured compile cost afterwards, within bounds', async () => {
+    await setup();
+    expect(preview.adaptiveDebounce(1_000_000, 230)).toBe(230);
+    expect(preview.adaptiveDebounce(1_000_000, 20)).toBe(100);
+    expect(preview.adaptiveDebounce(1_000, 3_000)).toBe(500);
+    expect(preview.adaptiveThrottleGap(1_000_000, 230)).toBe(115);
+    expect(preview.adaptiveThrottleGap(1_000_000, 3_000)).toBe(400);
+  });
+});
