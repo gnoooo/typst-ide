@@ -642,28 +642,48 @@ async function loadHtml(frame, html) {
 }
 
 /**
- * Scrolls `previewContainer` so that the rendered preview position `jumpPos`
- * (returned by the Rust `jump_from_cursor` call) is visible near the top third.
+ * Part of the viewport, as fractions of its height, in which the cursor
+ * position counts as comfortably visible: a compile does not scroll while it
+ * stays inside (typing a paragraph does not nudge the preview at each wrap).
+ */
+const JUMP_COMFORT_TOP = 0.1;
+const JUMP_COMFORT_BOTTOM = 0.8;
+/** Where a jump puts the cursor position, as a fraction of the viewport height. */
+const JUMP_ANCHOR = 0.3;
+
+/**
+ * Scrolls the preview so that the rendered position `jumpPos` (computed from
+ * the editor cursor by `render_preview`) is visible, near the top third.
+ *
+ * Unless `force` is set, nothing moves while the position is already inside
+ * the comfortable part of the viewport.
  *
  * @param {HTMLIFrameElement} frame
- * @param {HTMLElement} previewContainer  The scrollable .preview-content div
+ * @param {HTMLElement} previewContainer  The .preview-content div holding the iframe
  * @param {{ page: number, x: number, y: number }} jumpPos  Typst coordinates (pt, 1-based page)
+ * @param {{ force?: boolean }} [opts]
+ * @returns {boolean} whether the preview was scrolled
  */
-export function scrollToJumpPos(frame, previewContainer, jumpPos) {
-    if (!jumpPos || !frame.contentDocument) return;
+export function scrollToJumpPos(frame, previewContainer, jumpPos, { force = false } = {}) {
+    if (!jumpPos || !frame.contentDocument) return false;
     const { page, y } = jumpPos;
     const pages = frame.contentDocument.querySelectorAll('.page');
-    if (!pages || page < 1 || page > pages.length) return;
+    if (!pages || page < 1 || page > pages.length) return false;
     const pageEl = pages[page - 1];
     const PX_PER_PT = 96 / 72;
     const scale = previewZoom / 100;
-    const yPx = y * PX_PER_PT * scale;
     const docEl = frame.contentDocument.documentElement;
+    const viewport = docEl.clientHeight || previewContainer.clientHeight;
     // offsetTop is in LAYOUT coordinates (unzoomed), while scrollTop lives in
     // the viewport space, which accounts for the CSS zoom on <body>:
     // rect.top = offsetTop × scale − scrollTop.
-    const target = pageEl.offsetTop * scale + yPx - previewContainer.clientHeight * 0.3;
-    docEl.scrollTop = Math.max(0, target);
+    const positionY = pageEl.offsetTop * scale + y * PX_PER_PT * scale;
+    const inView = positionY - docEl.scrollTop;
+    if (!force && inView >= viewport * JUMP_COMFORT_TOP && inView <= viewport * JUMP_COMFORT_BOTTOM) {
+        return false;
+    }
+    docEl.scrollTop = Math.max(0, positionY - viewport * JUMP_ANCHOR);
+    return true;
 }
 
 /**
@@ -793,7 +813,7 @@ async function _renderUpdate(frame, preview, layout, opts, errorVersion) {
             fitPreviewToWidth(preview, frame);
             onZoomChange?.();
         }
-        if (jumpPos) scrollToJumpPos(frame, preview, jumpPos);
+        if (jumpPos) scrollToJumpPos(frame, preview, jumpPos, { force: true });
     } else {
         // Keep the iframe shell at the container height (it scrolls inside)
         // before scrolling, so the scroll range reflects the new layout.
@@ -915,5 +935,5 @@ export function setPreviewZoom(value, frameEl, previewEl) {
     frame.contentDocument.body.style.zoom = previewZoom / 100;
     frame.style.height = preview.clientHeight + 'px';
     frame.style.overflow = 'hidden auto';
-    if (_lastJumpPos) scrollToJumpPos(frame, preview, _lastJumpPos);
+    if (_lastJumpPos) scrollToJumpPos(frame, preview, _lastJumpPos, { force: true });
 }

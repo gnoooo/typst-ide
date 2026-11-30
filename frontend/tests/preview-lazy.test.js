@@ -216,3 +216,46 @@ describe('adaptive debounce', () => {
     expect(preview.adaptiveThrottleGap(1_000_000, 3_000)).toBe(400);
   });
 });
+
+describe('scrollToJumpPos', () => {
+  /** Iframe document with 3 pages of 1000 px, a 600 px viewport, zoom 100 %. */
+  async function frameWithPages() {
+    await setup();
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const doc = frame.contentDocument;
+    for (let i = 0; i < 3; i++) {
+      const div = doc.createElement('div');
+      div.className = 'page';
+      Object.defineProperty(div, 'offsetTop', { get: () => i * 1000 });
+      doc.body.append(div);
+    }
+    Object.defineProperty(doc.documentElement, 'clientHeight', { get: () => 600 });
+    return { frame, docEl: doc.documentElement };
+  }
+  const PT = 72 / 96; // y in pt for 1 px
+
+  it('brings an off-screen position to the top third', async () => {
+    const { frame, docEl } = await frameWithPages();
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 500 * PT })).toBe(true);
+    expect(docEl.scrollTop).toBe(1500 - 180);
+  });
+
+  it('does not move while the position stays comfortably visible', async () => {
+    const { frame, docEl } = await frameWithPages();
+    docEl.scrollTop = 1000;
+    // 300 px into a 600 px viewport: inside the comfort band.
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 300 * PT })).toBe(false);
+    expect(docEl.scrollTop).toBe(1000);
+    // Near the bottom edge: scrolls.
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 560 * PT })).toBe(true);
+    expect(docEl.scrollTop).toBe(1560 - 180);
+  });
+
+  it('always scrolls when forced (first load, zoom)', async () => {
+    const { frame, docEl } = await frameWithPages();
+    docEl.scrollTop = 1000;
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 300 * PT }, { force: true })).toBe(true);
+    expect(docEl.scrollTop).toBe(1300 - 180);
+  });
+});
