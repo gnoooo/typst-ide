@@ -724,15 +724,22 @@ async function loadHtml(frame, html) {
  * Part of the viewport, as fractions of its height, in which the cursor
  * position counts as comfortably visible: a compile does not scroll while it
  * stays inside (typing a paragraph does not nudge the preview at each wrap).
+ * Kept around the middle: with a band reaching 80 %, text written downwards
+ * drifted to the bottom edge before the preview moved, so the preview mostly
+ * showed what was above the edit.
  */
-const JUMP_COMFORT_TOP = 0.1;
-const JUMP_COMFORT_BOTTOM = 0.8;
-/** Where a jump puts the cursor position, as a fraction of the viewport height. */
-const JUMP_ANCHOR = 0.3;
+const JUMP_COMFORT_TOP = 0.3;
+const JUMP_COMFORT_BOTTOM = 0.7;
+/**
+ * Where a jump puts the cursor position, as a fraction of the viewport height.
+ * Slightly above the middle: text is mostly written downwards, so the
+ * position then moves between 40 % and 70 %, around the middle.
+ */
+const JUMP_ANCHOR = 0.4;
 
 /**
  * Scrolls the preview so that the rendered position `jumpPos` (computed from
- * the editor cursor by `render_preview`) is visible, near the top third.
+ * the editor cursor by `render_preview`) is around the middle of the viewport.
  *
  * Unless `force` is set, nothing moves while the position is already inside
  * the comfortable part of the viewport.

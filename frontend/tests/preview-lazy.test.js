@@ -236,10 +236,10 @@ describe('scrollToJumpPos', () => {
   }
   const PT = 72 / 96; // y in pt for 1 px
 
-  it('brings an off-screen position to the top third', async () => {
+  it('brings an off-screen position around the middle of the viewport', async () => {
     const { frame, docEl } = await frameWithPages();
     expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 500 * PT })).toBe(true);
-    expect(docEl.scrollTop).toBe(1500 - 180);
+    expect(docEl.scrollTop).toBe(1500 - 240);
   });
 
   it('does not move while the position stays comfortably visible', async () => {
@@ -248,16 +248,19 @@ describe('scrollToJumpPos', () => {
     // 300 px into a 600 px viewport: inside the comfort band.
     expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 300 * PT })).toBe(false);
     expect(docEl.scrollTop).toBe(1000);
-    // Near the bottom edge: scrolls.
-    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 560 * PT })).toBe(true);
-    expect(docEl.scrollTop).toBe(1560 - 180);
+    // Below 70 % of the viewport: scrolls back near the middle.
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 440 * PT })).toBe(true);
+    expect(docEl.scrollTop).toBe(1440 - 240);
+    // Above 30 %: scrolls too.
+    expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 300 * PT })).toBe(true);
+    expect(docEl.scrollTop).toBe(1300 - 240);
   });
 
   it('always scrolls when forced (first load, zoom)', async () => {
     const { frame, docEl } = await frameWithPages();
     docEl.scrollTop = 1000;
     expect(preview.scrollToJumpPos(frame, document.body, { page: 2, x: 0, y: 300 * PT }, { force: true })).toBe(true);
-    expect(docEl.scrollTop).toBe(1300 - 180);
+    expect(docEl.scrollTop).toBe(1300 - 240);
   });
 });
 
