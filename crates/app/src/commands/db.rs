@@ -275,6 +275,10 @@ mod tests {
         )
         .unwrap();
 
-        assert!(get_all_notes(app.state::<NotesDbState>()).unwrap().is_empty());
+        assert!(
+            get_all_notes(app.state::<NotesDbState>())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Error, OptionalExtension, Result};
-use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 pub fn init_db(path: &str) -> Result<Connection> {
@@ -71,9 +71,7 @@ fn is_strictly_inside(path: &Path, home: &Path) -> bool {
     let resolved = match std::fs::canonicalize(path) {
         Ok(canonical) => canonical,
         Err(_) => {
-            if !path.is_absolute()
-                || path.components().any(|c| matches!(c, Component::ParentDir))
-            {
+            if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
                 return false;
             }
             path.to_path_buf()
@@ -262,7 +260,11 @@ mod tests {
                 );",
             )
             .unwrap();
-            for (id, p) in [("1", inside.as_str()), ("2", home_str.as_str()), ("3", "/opt/outside")] {
+            for (id, p) in [
+                ("1", inside.as_str()),
+                ("2", home_str.as_str()),
+                ("3", "/opt/outside"),
+            ] {
                 conn.execute(
                     "INSERT INTO history (id, name, path) VALUES (?1, 'p', ?2)",
                     [id, p],
@@ -270,8 +272,11 @@ mod tests {
                 .unwrap();
             }
             let escape = format!("{home_str}/../escape");
-            conn.execute("INSERT INTO history (id, name, path) VALUES ('4', 'p', ?1)", [&escape])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO history (id, name, path) VALUES ('4', 'p', ?1)",
+                [&escape],
+            )
+            .unwrap();
         }
 
         let conn = init_db(path).unwrap();

@@ -461,7 +461,9 @@ mod tests {
         let notes_conn = app.state::<NotesDbState>();
         let conn = notes_conn.0.lock().unwrap();
         assert!(
-            notes_db::get_project_notes(&conn, &stale).unwrap().is_empty(),
+            notes_db::get_project_notes(&conn, &stale)
+                .unwrap()
+                .is_empty(),
             "no note may stay under the legacy id"
         );
     }
@@ -500,7 +502,11 @@ mod tests {
         let notes =
             crate::commands::db::get_project_notes(app.state::<NotesDbState>(), path.clone())
                 .unwrap();
-        assert_eq!(notes.len(), 1, "the imported project must re-link its notes");
+        assert_eq!(
+            notes.len(),
+            1,
+            "the imported project must re-link its notes"
+        );
         assert_eq!(notes[0].project_id.as_deref(), Some(normalized.as_str()));
     }
 }

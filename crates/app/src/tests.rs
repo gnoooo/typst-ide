@@ -519,7 +519,10 @@ fn activate_project_anchors_only_picker_granted_folders() {
         project_path.clone(),
     ));
     assert!(refused.is_err(), "an unpicked folder must not be anchored");
-    assert_eq!(crate::commands::fs::anchored_project_root(app.handle()), None);
+    assert_eq!(
+        crate::commands::fs::anchored_project_root(app.handle()),
+        None
+    );
 
     crate::commands::fs::register_granted_path(&project);
     tauri::async_runtime::block_on(crate::commands::fs::activate_project(

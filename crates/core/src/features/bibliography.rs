@@ -2125,8 +2125,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = write_temp(&dir, "trailing-backslash.bib", content);
 
-        let err =
-            add_entry_to_bib(&path, "misc", "bs", &object_with("title", "trailing \\")).unwrap_err();
+        let err = add_entry_to_bib(&path, "misc", "bs", &object_with("title", "trailing \\"))
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
         assert!(err.to_string().contains("backslash"), "{err}");
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
