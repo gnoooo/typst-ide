@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+### Performance
+
+- **Preview** : only the visible pages are rendered, sent and parsed. A compile returns the page layout (hashes and sizes); each preview lays out sized placeholders and fetches the SVG of the pages it shows, rendered in parallel and cached by page hash. Pages far off-screen are released from the DOM, and the external preview window fetches its own pages instead of receiving them through the main window.
+- **Compilation** : imported/included `.typ` files are parsed once and updated incrementally instead of being re-parsed on every keystroke, files are checked against the disk once per compilation instead of on every Typst query, and fonts, the standard library and comemo are warmed up in the background at startup.
+- **Responsiveness** : file, database, bibliography, template, theme and font commands no longer run on the UI thread; the marker scan reads Monaco's incremental tokens instead of re-tokenizing the whole document; external-change detection compares a size + mtime marker and no longer hashes the editor buffer every 2 s.
+- **Release builds** are optimized for speed (`opt-level = 3`) instead of size.
+
 ### Fixes
 
 - **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
-- **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) now receives every page instead of only the diff, so it no longer stays blank or misses pages.
+- **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) no longer stays blank or misses pages.
+- **Preview** : a Typst panic no longer closes the app: it is reported in the preview and the preview state is reset.
+- **External changes** : the IDE's own autosave is no longer reported as an external change while typing.
 - **File safety** : a move never replaces an existing destination (including hidden files that the tree does not list), imports add a numeric suffix instead of overwriting, and folder copies skip symlinks and refuse to copy a folder into itself.
 - **Bibliography** : values are written brace-delimited (literal quotes are valid BibLaTeX, `""` doubling was not), entry/field names and braces are validated, multi-line values and `@string`/`@comment`/`@preamble` are parsed correctly, and concurrent read-modify-writes are serialized.
 - **Security** : the FS sandbox no longer accepts any folder under `$HOME` or any path containing `..`, the Flatpak portal check resolves the path first, and only picker-granted history entries are re-granted at startup.
@@ -17,6 +26,7 @@
 ### For developers
 
 - `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
+- `./manage.sh build --quick` builds much faster on modest machines (no LTO, parallel codegen, incremental) through `CARGO_PROFILE_RELEASE_*` overrides; published builds keep the full profile.
 
 ## v1.8.1
 
