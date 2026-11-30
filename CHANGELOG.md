@@ -7,6 +7,8 @@
 - **Preview** : only the visible pages are rendered, sent and parsed. A compile returns the page layout (hashes and sizes); each preview lays out sized placeholders and fetches the SVG of the pages it shows, rendered in parallel and cached by page hash. Pages far off-screen are released from the DOM, and the external preview window fetches its own pages instead of receiving them through the main window.
 - **Compilation** : imported/included `.typ` files are parsed once and updated incrementally instead of being re-parsed on every keystroke, files are checked against the disk once per compilation instead of on every Typst query, and fonts, the standard library and comemo are warmed up in the background at startup.
 - **Responsiveness** : file, database, bibliography, template, theme and font commands no longer run on the UI thread; the marker scan reads Monaco's incremental tokens instead of re-tokenizing the whole document; external-change detection compares a size + mtime marker and no longer hashes the editor buffer every 2 s.
+- **Memory** : the compiler keeps the memoized results of the last 2 compiles instead of 30 (also after failed compiles). On a 313-page document the process peaked at 4+ GB after a few dozen edits; it now stays around 1.1 GB, with the same keystroke latency.
+- **Preview latency** : the debounce before a compile and the gap between compiles follow the measured cost of the last compile instead of the document size (a large document that compiles in ~230 ms no longer waits 500 ms).
 - **Release builds** are optimized for speed (`opt-level = 3`) instead of size.
 
 ### Fixes
@@ -26,6 +28,7 @@
 ### For developers
 
 - `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
+- `crates/core/examples/bench_preview.rs` benchmarks the preview pipeline on a project (`cargo run --release -p core --example bench_preview -- DIR`), and `gen_bench_doc.py` next to it generates a large test document.
 - `./manage.sh build --quick` builds much faster on modest machines (no LTO, parallel codegen, incremental) through `CARGO_PROFILE_RELEASE_*` overrides; published builds keep the full profile.
 
 ## v1.8.1
