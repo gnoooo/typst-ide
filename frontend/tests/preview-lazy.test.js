@@ -259,3 +259,42 @@ describe('scrollToJumpPos', () => {
     expect(docEl.scrollTop).toBe(1300 - 180);
   });
 });
+
+describe('compile scheduling while typing', () => {
+  it('keeps compiling during continuous typing instead of waiting for a pause', async () => {
+    await setup();
+    // External window mode: compiles forward the layout, no iframe to load.
+    await external.setExternalPreview(true);
+    let change = null;
+    preview.initPreview({
+      getSource: () => 'Hello world',
+      onChange: (cb) => { change = cb; },
+      preview: document.createElement('div'),
+      frame: document.createElement('iframe'),
+      debounceMs: 200,
+    });
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(1));
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+    try {
+      // One keystroke every 100 ms for 3 s: a plain 200 ms debounce would
+      // never fire before the end.
+      for (let t = 0; t < 3000; t += 100) {
+        change();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      const during = calls('render_preview').length - 1;
+      expect(during).toBeGreaterThanOrEqual(3);
+      expect(during).toBeLessThanOrEqual(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('max wait scales with the debounce', async () => {
+    await setup();
+    expect(preview.maxCompileWait(100)).toBe(400);
+    expect(preview.maxCompileWait(230)).toBe(690);
+    expect(preview.maxCompileWait(500)).toBe(1500);
+  });
+});

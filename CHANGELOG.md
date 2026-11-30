@@ -15,6 +15,7 @@
 
 - **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
 - **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) no longer stays blank or misses pages.
+- **Preview** : the preview updates and follows the cursor while typing continuously. The compile debounce restarted on every keystroke, so nothing compiled until the user paused (8 s of typing on a 288-page document left the preview on the old page); a compile now starts at least every ~3 debounce delays (~0.7 s on that document).
 - **Preview** : the preview follows the cursor while typing in every context: after a space, on an empty line, in math, on a heading marker, a label or a closing bracket (no position was found there), and typing in a heading no longer jumps to the outline or a running header. It no longer recenters on every compile while the cursor position is already visible.
 - **Preview** : a Typst panic no longer closes the app: it is reported in the preview and the preview state is reset.
 - **External changes** : the IDE's own autosave is no longer reported as an external change while typing.

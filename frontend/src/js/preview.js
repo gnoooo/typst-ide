@@ -302,6 +302,19 @@ const DEBOUNCE_CEIL = 50_000;
 const THROTTLE_GAP_MIN = 100;
 /** Maximum gap between end of one compile and start of the next (ms, large docs) */
 const THROTTLE_GAP_MAX = 400;
+/**
+ * Longest time edits may keep postponing a compile, as a multiple of the
+ * debounce (bounded below). A plain debounce restarts on every keystroke, so
+ * while typing continuously nothing compiled and the preview neither updated
+ * nor followed the cursor until the user paused.
+ */
+const MAX_WAIT_FACTOR = 3;
+const MAX_WAIT_MIN = 400;
+
+/** Longest time continuous edits may postpone a compile, for a given debounce. */
+export function maxCompileWait(debounce) {
+    return Math.max(MAX_WAIT_MIN, debounce * MAX_WAIT_FACTOR);
+}
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -377,7 +390,9 @@ export function initPreview(opts) {
     // place that re-arms the scheduler, doing it here fully resets the state.
     _compileRunning = false;
     _pendingRun = false;
+    clearTimeout(_debounceTimer);
     _debounceTimer = undefined;
+    _firstPendingEdit = null;
     _lastCompileEnd = 0;
     _lastCompileMs = null;
     const { onChange, debounceMs } = opts;
@@ -392,7 +407,16 @@ export function initPreview(opts) {
             opts.getSourceLength ? opts.getSourceLength() : (_lastSourceLength ?? 0),
             _lastCompileMs
         );
-        _debounceTimer = setTimeout(scheduleCompile, delay);
+        // Debounce, but never postpone a compile by more than the max wait
+        // since the first edit not compiled yet: while typing continuously the
+        // preview keeps updating and following the cursor.
+        const now = performance.now();
+        if (_firstPendingEdit === null) _firstPendingEdit = now;
+        const deadline = _firstPendingEdit + maxCompileWait(delay);
+        _debounceTimer = setTimeout(() => {
+            _firstPendingEdit = null;
+            scheduleCompile();
+        }, Math.max(0, Math.min(delay, deadline - now)));
     });
 
     // Pages shown by the external preview window: prerendered by the next
@@ -476,6 +500,9 @@ let _frameInitialized = false;
 
 /** @type {ReturnType<typeof setTimeout>|undefined} */
 let _debounceTimer;
+
+/** Time of the first edit not compiled yet (null when none is pending). */
+let _firstPendingEdit = null;
 
 /** Timestamp of the last compile completion (for throttle gap) */
 let _lastCompileEnd = 0;
