@@ -70,6 +70,19 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.9.0" date="2026-12-02">
+      <description>
+        <p>This release makes large documents fluid and lets the preview follow your cursor.</p>
+        <ul>
+          <li>The preview only renders and displays the pages on screen: a 300-page document opens several times faster and memory stays around 1 GB while typing.</li>
+          <li>The preview follows the cursor while typing, when moving it without editing, in math and headings, and at any window zoom, keeping the edited line around the middle.</li>
+          <li>Images are sent to the preview once instead of being embedded in every page.</li>
+          <li>File, database and bibliography work no longer freezes the interface, and a Typst crash no longer closes the app.</li>
+          <li>The toolbar stays on one line in narrow windows.</li>
+          <li>Fixed lost typing when switching projects, safer file moves and imports, BibLaTeX writing and parsing, and notes kept when a project folder is temporarily missing.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.8.1" date="2026-11-22">
       <description>
         <p>This release focuses on preview performance, safer file operations, and release tooling.</p>
