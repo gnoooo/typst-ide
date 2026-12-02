@@ -2,27 +2,28 @@
 
 ## Unreleased
 
+### Highlights
+
+- **Large documents stay fluid** : the preview only renders and displays the pages on screen, a 300-page document opens in ~1.6 s instead of ~5 s (and ~100x less data reaches the webview), memory stays around 1 GB instead of growing past 4 GB while typing, and the interface no longer freezes on file, database or bibliography work.
+- **The preview follows the cursor** : while typing (also continuously, without waiting for a pause), when moving the cursor without editing, in math, headings or after a space, at any window zoom, and the edited line stays around the middle of the preview.
+- **Typst panics no longer close the app** : the error is shown in the preview and the next compile starts clean.
+
 ### Performance
 
-- **Preview** : only the visible pages are rendered, sent and parsed. A compile returns the page layout (hashes and sizes); each preview lays out sized placeholders and fetches the SVG of the pages it shows, rendered in parallel and cached by page hash. Pages far off-screen are released from the DOM, and the external preview window fetches its own pages instead of receiving them through the main window.
-- **Compilation** : imported/included `.typ` files are parsed once and updated incrementally instead of being re-parsed on every keystroke, files are checked against the disk once per compilation instead of on every Typst query, and fonts, the standard library and comemo are warmed up in the background at startup.
-- **Responsiveness** : file, database, bibliography, template, theme and font commands no longer run on the UI thread; the marker scan reads Monaco's incremental tokens instead of re-tokenizing the whole document; external-change detection compares a size + mtime marker and no longer hashes the editor buffer every 2 s.
-- **Memory** : the compiler keeps the memoized results of the last 2 compiles instead of 30 (also after failed compiles). On a 313-page document the process peaked at 4+ GB after a few dozen edits; it now stays around 1.1 GB, with the same keystroke latency.
-- **Preview latency** : the debounce before a compile and the gap between compiles follow the measured cost of the last compile instead of the document size (a large document that compiles in ~230 ms no longer waits 500 ms).
-- **Preview images** : images are sent to the preview once, by URL, instead of being embedded in base64 in every page that shows them (~200 KB less per page with an image, an image reused on several pages is decoded once).
+- **Preview** : a compile returns the page layout only; each preview lays out sized placeholders and fetches the pages it shows, rendered in parallel on all cores and cached by page hash. Pages far off-screen are released, and the external preview window fetches its own pages.
+- **Images** : each image is sent to the preview once, by URL, instead of being embedded in base64 in every page that shows it (~200 KB less per page with an image).
+- **Compilation** : included and imported files are parsed once and updated incrementally, files are checked against the disk once per compile, Typst's memoization keeps the last 2 compiles instead of 30, and fonts and the standard library are warmed up in the background at startup.
+- **Latency** : the delay before a compile follows the measured compile time instead of the document size (a document compiling in ~230 ms waits ~230 ms, not 500 ms), and a compile starts at least every ~0.7 s while typing.
+- **Responsiveness** : about 40 file, database, bibliography, template, theme and font commands run off the UI thread; comment markers are read from Monaco's own tokens; external-change detection compares size and modification time before hashing anything.
 - **Release builds** are optimized for speed (`opt-level = 3`) instead of size.
 
 ### Fixes
 
-- **Toolbar** : the quick-access toolbar stays on one line in narrow windows (it wrapped onto 2 lines below ~750 px and 5 at 480 px): side groups keep their content width, buttons get tighter below 820 and 540 px, the zoom percentage field is hidden below 560 px, and the window can no longer be made narrower than 460 px.
-- **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer rejected and lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
-- **Preview** : a preview target that starts from an empty DOM (external window opened or reloaded, embedded preview restored after using the external one) no longer stays blank or misses pages.
-- **Preview** : the jump to the cursor lands on the right place when the window zoom is not 100 %. WebKitGTK scales `offsetTop` by the native webview zoom, so the preview stopped above the edit below 100 % (page 4 shown while typing on page 5) and below it above 100 %; the position is now measured from the page's client rect.
-- **Preview** : the preview also follows cursor moves that are not edits (arrows, clicks, search, go to line), without compiling.
-- **Preview** : the preview updates and follows the cursor while typing continuously. The compile debounce restarted on every keystroke, so nothing compiled until the user paused (8 s of typing on a 288-page document left the preview on the old page); a compile now starts at least every ~3 debounce delays (~0.7 s on that document).
-- **Preview** : the preview follows the cursor while typing in every context: after a space, on an empty line, in math, on a heading marker, a label or a closing bracket (no position was found there), and typing in a heading no longer jumps to the outline or a running header. It no longer recenters on every compile while the cursor position is already visible, and keeps the edited line around the middle of the preview (between 30 % and 70 % of its height, placed at 40 %).
-- **Preview** : a Typst panic no longer closes the app: it is reported in the preview and the preview state is reset.
+- **Preview, cursor jump** : a position is found when the cursor is not on text (after a space, on an empty line, in math, on a heading marker, a label or a closing bracket); typing in a heading no longer jumps to the outline or a running header; the jump lands on the right page when the window zoom is not 100 % (WebKitGTK scales `offsetTop` by the webview zoom, which put the preview about a page above at 90 %).
+- **Preview** : a preview that starts empty (external window opened or reloaded, embedded preview restored after the external one) no longer stays blank or misses pages.
+- **Toolbar** : the quick-access toolbar stays on one line in narrow windows instead of wrapping onto 2 to 5 lines; the window can no longer be narrower than 460 px.
 - **External changes** : the IDE's own autosave is no longer reported as an external change while typing.
+- **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
 - **File safety** : a move never replaces an existing destination (including hidden files that the tree does not list), imports add a numeric suffix instead of overwriting, and folder copies skip symlinks and refuse to copy a folder into itself.
 - **Bibliography** : values are written brace-delimited (literal quotes are valid BibLaTeX, `""` doubling was not), entry/field names and braces are validated, multi-line values and `@string`/`@comment`/`@preamble` are parsed correctly, and concurrent read-modify-writes are serialized.
 - **Security** : the FS sandbox no longer accepts any folder under `$HOME` or any path containing `..`, the Flatpak portal check resolves the path first, and only picker-granted history entries are re-granted at startup.
@@ -33,9 +34,10 @@
 
 ### For developers
 
+- **Benchmark** : `cargo run --release -p core --example bench_preview -- DIR` measures the preview pipeline on a project (first preview, typing, reopening, scrolling, click, PDF export, memory); `crates/core/examples/gen_bench_doc.py` generates a large test document.
+- **Fast local builds** : `./manage.sh build --quick` builds much faster on modest machines (no LTO, parallel codegen, incremental) through `CARGO_PROFILE_RELEASE_*` overrides; published builds keep the full profile.
+- **Tests** : the cursor jump is checked against where Typst itself places a marker inserted at the cursor, and preview cache tests no longer depend on test order.
 - `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
-- `crates/core/examples/bench_preview.rs` benchmarks the preview pipeline on a project (`cargo run --release -p core --example bench_preview -- DIR`), and `gen_bench_doc.py` next to it generates a large test document.
-- `./manage.sh build --quick` builds much faster on modest machines (no LTO, parallel codegen, incremental) through `CARGO_PROFILE_RELEASE_*` overrides; published builds keep the full profile.
 
 ## v1.8.1
 
