@@ -58,6 +58,7 @@ The `manage.sh` wrapper drives every build:
 ./manage.sh build windows --container      # same but MSVC via cargo-xwin, CI-like and self-contained
 ./manage.sh build all --container          # everything (Linux + Windows) in the release container
 ./manage.sh build rust                     # frontend + cargo release only
+./manage.sh build appimage --quick         # much faster local build (no LTO, parallel + incremental codegen)
 ./manage.sh clean --dry-run                # inspect what a cleanup would remove
 ./manage.sh clean build --yes              # reclaim cargo intermediates (keeps target/dist)
 ```
@@ -103,6 +104,8 @@ For reference, the underlying Tauri commands are:
 
 See [docs/appimage.md](./docs/appimage.md) for the AppImage pipeline and [docs/windows-build.md](./docs/windows-build.md) for the Windows builds (MinGW vs container MSVC vs VM, troubleshooting).
 
+Release builds are optimized for speed (`opt-level = 3`, thin LTO, one codegen unit), which takes long on a modest machine (tens of minutes on 2 cores). `--quick` (any target, `--container` included) overrides the profile through `CARGO_PROFILE_RELEASE_*` variables for local builds only; published builds keep the full profile.
+
 The CI runs the same commands with the same pinned tools (Rust 1.98.1, Node 20.20.2, Tauri CLI 2.12.0) and publishes the same `dist/` layout. The only difference is that Windows is compiled natively (MSVC, windows-latest) in CI while the local container uses `cargo-xwin`.
 
 # Usage
@@ -111,7 +114,7 @@ When you first open the app, you'll see two windows:
 ![First open](https://raw.githubusercontent.com/gnoooo/typst-ide/refs/heads/main/docs/images/walkthrought1.gif)
 
 On the left, you'll find the editor, where you can write your Typst documents.
-On the right, you'll find the preview, where you can see how your document looks like. You can now start typing your document, and the preview will update automatically as you type.
+On the right, you'll find the preview, where you can see how your document looks like. You can now start typing your document, and the preview will update automatically as you type. It follows your cursor: the part of the document you are editing (or move the cursor to) stays around the middle of the preview, and clicking in the preview moves the cursor to the matching source. Only the pages on screen are rendered, so long documents stay fluid.
 
 ![Typing](https://raw.githubusercontent.com/gnoooo/typst-ide/refs/heads/main/docs/images/walkthrought2.gif)
 
