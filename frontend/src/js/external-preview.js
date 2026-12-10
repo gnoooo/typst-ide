@@ -124,12 +124,14 @@ async function resolvePreviewClick(payload) {
     const { page, x, y } = payload;
     const editor = window.__typstEditor;
     if (!editor) return;
+    // Imported lazily: this module is also loaded by the preview window
+    // (through preview.js), which must not pull in Monaco and the workspace.
+    const { getCompileSources, revealSourcePosition } = await import('./workspace.js');
 
-    const source = editor.getValue();
     let result;
     try {
         result = await window.__TAURI__.core.invoke('resolve_preview_click', {
-            source,
+            ...getCompileSources(),
             page,
             x,
             y,
@@ -139,8 +141,6 @@ async function resolvePreviewClick(payload) {
         return;
     }
     if (!result) return;
-    editor.setPosition({ lineNumber: result.line, column: result.column });
-    editor.revealPositionInCenter({ lineNumber: result.line, column: result.column });
-    // Defer focus so the browser finishes processing the iframe click.
-    setTimeout(() => editor.focus(), 0);
+    // Opens the clicked file first when it is not the one in the editor.
+    await revealSourcePosition(result);
 }

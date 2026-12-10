@@ -12,6 +12,7 @@ import { readText as tauriReadText } from '@tauri-apps/plugin-clipboard-manager'
 import { registerTypstLanguage, getThemeName } from './typst-syntax.js';
 import { escapeTypstString } from './utils/escape.js';
 import { isValidFontFamily } from './font-family.js';
+import { pathFromActiveFile } from './workspace.js';
 
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE     = 8;
@@ -78,7 +79,11 @@ export function createEditor(container) {
     return Promise.resolve(_editor);
 }
 
-export function insertImageAtCursor(dataUrl) {
+/**
+ * Inserts `#image(...)` for the project-relative image `relPath`, spelled so
+ * it resolves from the file in the editor (root-absolute from a subfolder).
+ */
+export function insertImageAtCursor(relPath) {
   if (!_editor) return;
 
   const selection = _editor.getSelection();
@@ -86,7 +91,7 @@ export function insertImageAtCursor(dataUrl) {
 
   if (!position) return;
 
-  const typstSyntax = `#image("${escapeTypstString(dataUrl)}", width: 100%)`;
+  const typstSyntax = `#image("${escapeTypstString(pathFromActiveFile(relPath))}", width: 100%)`;
 
   _editor.executeEdits('paste-image', [
     {

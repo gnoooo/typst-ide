@@ -9,6 +9,7 @@ import { wireSearchInput } from './utils/search.js';
 import { getCurrentFontFamily } from './editor.js';
 import { showToast } from './toast.js';
 import { openProjectFromPath } from './project.js';
+import { resetWorkspace } from './workspace.js';
 
 let _historyEntries = [];
 let _historyContainer = null;
@@ -376,10 +377,7 @@ async function viewHistoryEntry(entry) {
 }
 
 async function openProject(entry) {
-    const setContent = (content) => {
-        const editor = window.__typstEditor;
-        if (editor) editor.setValue(content);
-    };
+    const setContent = (content) => resetWorkspace(content);
 
     let dirPath = entry.path;
     let opened = await openProjectFromPath(dirPath, setContent);

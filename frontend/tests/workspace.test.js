@@ -1,0 +1,245 @@
+/**
+ * tests/workspace.test.js
+ *  Multi-file editing: the autosave writes the file the content was typed in,
+ *  switching files never loses or misplaces content, and the compile always
+ *  targets the main file with the active file's unsaved content.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// ## Minimal Monaco: models with content, an editor showing one of them ####
+class FakeModel {
+    constructor(value, uri) { this.value = value; this.uri = uri; this.disposed = false; this.markers = []; }
+    getValue() { return this.value; }
+    getValueLength() { return this.value.length; }
+    setValue(v) { this.value = v; }
+    dispose() { this.disposed = true; }
+}
+vi.mock('monaco-editor', () => ({
+    Uri: { from: (parts) => parts },
+    editor: {
+        createModel: (value, _lang, uri) => new FakeModel(value, uri),
+        setModelMarkers: (model, _owner, markers) => { model.markers = markers; },
+    },
+    MarkerSeverity: { Error: 8, Warning: 4 },
+}));
+vi.mock('../src/i18n/index.js', () => ({ t: (k) => k }));
+vi.mock('../src/js/toast.js', () => ({ showToast: vi.fn() }));
+
+const invoke = vi.fn();
+globalThis.window = {
+    __TAURI__: { core: { invoke }, path: { appDataDir: async () => '/data' } },
+    addEventListener: vi.fn(),
+};
+globalThis.document = { getElementById: () => null };
+globalThis.sessionStorage = { removeItem: vi.fn() };
+
+/** Files on disk of the test project (relative path → content). */
+let disk;
+
+function fakeEditor() {
+    let model = new FakeModel('draft', 'draft');
+    const listeners = [];
+    return {
+        getModel: () => model,
+        setModel: (m) => { model = m; },
+        getValue: () => model.getValue(),
+        setValue: (v) => { model.setValue(v); listeners.forEach(fn => fn()); },
+        /** Simulates typing: changes the shown model and fires the content event. */
+        type: (v) => { model.setValue(v); listeners.forEach(fn => fn()); },
+        onDidChangeModelContent: (fn) => listeners.push(fn),
+        saveViewState: () => ({ for: model }),
+        restoreViewState: vi.fn(),
+        setPosition: vi.fn(),
+        revealPositionInCenter: vi.fn(),
+        focus: vi.fn(),
+    };
+}
+
+/** Fresh project.js + workspace.js with an open project `/proj` (main.typ). */
+async function setup() {
+    vi.resetModules();
+    disk = { 'main.typ': '#include "chapters/intro.typ"', 'chapters/intro.typ': 'Intro' };
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd, args) => {
+        if (cmd === 'open_folder_dialog') return '/proj';
+        if (cmd === 'open_project') return { name: 'proj', path: '/proj', typ_file: 'main.typ', content: disk['main.typ'] };
+        if (cmd === 'read_file') {
+            const rel = args.path.replace('/proj/', '');
+            if (!(rel in disk)) throw new Error('No such file');
+            return disk[rel];
+        }
+        if (cmd === 'save_file') {
+            disk[args.path.replace('/proj/', '')] = args.content;
+            return 'hash';
+        }
+        return undefined;
+    });
+    const project = await import('../src/js/project.js');
+    const ws = await import('../src/js/workspace.js');
+    const editor = fakeEditor();
+    ws.initWorkspace(editor);
+    // Same wiring as main.js: the file is captured with its model.
+    editor.onDidChangeModelContent(() => {
+        const model = editor.getModel();
+        project.scheduleAutosave(() => model.getValue(), ws.getActivePath());
+    });
+    await project.openProject(ws.resetWorkspace);
+    invoke.mockClear();
+    return { project, ws, editor };
+}
+
+const saves = () => invoke.mock.calls.filter(([c]) => c === 'save_file').map(([, a]) => a);
+
+describe('workspace', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('opens a project on its main file', async () => {
+        const { ws, editor } = await setup();
+        expect(ws.getActivePath()).toBe('main.typ');
+        expect(ws.isMainActive()).toBe(true);
+        expect(editor.getValue()).toBe(disk['main.typ']);
+        expect(ws.getCompileSources()).toEqual({ source: disk['main.typ'], mainPath: 'main.typ', active: null });
+    });
+
+    it('autosaves the file shown in the editor, not the main file', async () => {
+        const { ws, editor } = await setup();
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        editor.type('Intro edited');
+        await vi.advanceTimersByTimeAsync(800);
+        expect(saves()).toEqual([{ path: '/proj/chapters/intro.typ', content: 'Intro edited' }]);
+        expect(disk['main.typ']).toBe('#include "chapters/intro.typ"');
+    });
+
+    it('writes the pending content to its own file before switching', async () => {
+        const { ws, editor } = await setup();
+        editor.type('main typed');
+        // Switch before the 800 ms debounce: the main file is written first.
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        expect(saves()).toEqual([{ path: '/proj/main.typ', content: 'main typed' }]);
+        expect(editor.getValue()).toBe('Intro');
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(saves()).toHaveLength(1); // nothing written into intro.typ
+    });
+
+    it('refuses to switch when the pending save fails, keeping the content', async () => {
+        const { ws, editor } = await setup();
+        editor.type('precious text');
+        const base = invoke.getMockImplementation();
+        invoke.mockImplementation(async (cmd, args) => {
+            if (cmd === 'save_file') throw new Error('disk full');
+            return base(cmd, args);
+        });
+        expect(await ws.openFile('chapters/intro.typ')).toBe(false);
+        expect(ws.getActivePath()).toBe('main.typ');
+        expect(editor.getValue()).toBe('precious text');
+        // Once the disk works again, the content still reaches main.typ.
+        invoke.mockImplementation(base);
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        expect(disk['main.typ']).toBe('precious text');
+    });
+
+    it('compiles the main file with the unsaved content of the active file', async () => {
+        const { ws, editor } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        editor.type('Intro not saved yet');
+        expect(ws.getCompileSources()).toEqual({
+            source: '#include "chapters/intro.typ"',
+            mainPath: 'main.typ',
+            active: { path: 'chapters/intro.typ', content: 'Intro not saved yet' },
+        });
+    });
+
+    it('keeps each file model (undo history, view state) across switches', async () => {
+        const { ws, editor } = await setup();
+        const mainModel = editor.getModel();
+        await ws.openFile('chapters/intro.typ');
+        const introModel = editor.getModel();
+        await ws.openFile('main.typ');
+        expect(editor.getModel()).toBe(mainModel);
+        expect(editor.restoreViewState).toHaveBeenCalled();
+        await ws.openFile('/chapters/intro.typ'); // root-absolute spelling
+        expect(editor.getModel()).toBe(introModel);
+        expect(invoke.mock.calls.filter(([c]) => c === 'read_file')).toHaveLength(1);
+    });
+
+    it('does not switch to a file that cannot be read', async () => {
+        const { ws } = await setup();
+        expect(await ws.openFile('missing.typ')).toBe(false);
+        expect(ws.getActivePath()).toBe('main.typ');
+    });
+
+    it('a slower switch never overrides a newer one', async () => {
+        const { ws, editor } = await setup();
+        disk['a.typ'] = 'A';
+        disk['b.typ'] = 'B';
+        const first = ws.openFile('a.typ');
+        const second = ws.openFile('b.typ');
+        await Promise.all([first, second]);
+        expect(ws.getActivePath()).toBe('b.typ');
+        expect(editor.getValue()).toBe('B');
+    });
+
+    it('puts diagnostics on the model of their file', async () => {
+        const { ws, editor } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        const intro = editor.getModel();
+        ws.setDiagnostics([
+            { severity: 'error', message: 'boom', path: 'chapters/intro.typ', line: 4, column: 2 },
+            { severity: 'error', message: 'no position', path: null, line: null, column: null },
+        ]);
+        expect(intro.markers).toHaveLength(1);
+        expect(intro.markers[0]).toMatchObject({ message: 'boom', startLineNumber: 4 });
+        expect([...ws.getErrorPaths()].sort()).toEqual(['chapters/intro.typ', 'main.typ']);
+        expect(ws.diagnosticsFor('main.typ')).toHaveLength(1);
+    });
+
+    it('clicks in the preview open the clicked file', async () => {
+        const { ws, editor } = await setup();
+        await ws.revealSourcePosition({ path: 'chapters/intro.typ', line: 1, column: 3 });
+        expect(ws.getActivePath()).toBe('chapters/intro.typ');
+        expect(editor.setPosition).toHaveBeenCalledWith({ lineNumber: 1, column: 3 });
+    });
+
+    it('follows renames and drops deleted files with their pending save', async () => {
+        const { ws, editor } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        ws.renameOpenFiles({ chapters: 'parts', 'chapters/intro.typ': 'parts/intro.typ' });
+        expect(ws.getActivePath()).toBe('parts/intro.typ');
+        editor.type('typed then deleted');
+        ws.closeDeletedFiles('parts');
+        expect(ws.getActivePath()).toBe('main.typ');
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(saves()).toEqual([]); // the deleted file is not recreated
+    });
+
+    it('spells inserted paths from the active file', async () => {
+        const { ws } = await setup();
+        expect(ws.pathFromActiveFile('images/a.png')).toBe('images/a.png');
+        await ws.openFile('chapters/intro.typ');
+        expect(ws.pathFromActiveFile('images/a.png')).toBe('/images/a.png');
+    });
+});
+
+describe('autosave', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('content typed while a save is in flight is still written', async () => {
+        const { project } = await setup();
+        let release;
+        const base = invoke.getMockImplementation();
+        invoke.mockImplementation((cmd, args) => {
+            if (cmd === 'save_file' && args.content === 'v1') {
+                return new Promise((resolve) => { release = () => resolve(base(cmd, args)); });
+            }
+            return base(cmd, args);
+        });
+        project.scheduleAutosave(() => 'v1', 'main.typ');
+        await vi.advanceTimersByTimeAsync(800); // v1 in flight
+        project.scheduleAutosave(() => 'v2', 'main.typ');
+        release();
+        await vi.advanceTimersByTimeAsync(800);
+        expect(disk['main.typ']).toBe('v2');
+    });
+});

@@ -517,5 +517,9 @@
   "backend.preview.typst_panic": "Typst a planté pendant la compilation ({error}). L'aperçu a été réinitialisé, modifiez le document pour réessayer.",
   "backend.preview.window_title": "Typst IDE : Aperçu",
 
+  "workspace.switch_save_error": "La sauvegarde de {name} a échoué : le fichier reste ouvert pour ne rien perdre.",
+  "workspace.open_error": "Impossible d'ouvrir {name} : {error}",
+  "console.diag_position": "ligne {line}, col {column}",
+
   "backend.portal.open_failed": "Impossible d'ouvrir {path} : {error}"
 }

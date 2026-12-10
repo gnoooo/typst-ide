@@ -21,6 +21,8 @@ vi.mock('../src/js/editor.js', () => ({
   getEditor: () => null,
   getCurrentFontFamily: () => malice.font,
 }));
+// workspace.js pulls `monaco-editor` too (history.js opens projects through it).
+vi.mock('../src/js/workspace.js', () => ({ resetWorkspace: () => {} }));
 
 function setupDom() {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
