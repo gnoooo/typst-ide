@@ -13,8 +13,8 @@ use typst::diag::{Severity, SourceDiagnostic};
 use typst::World;
 use typst::introspection::PagedPosition;
 use typst::layout::{Frame, FrameItem, Point};
-use typst::syntax::{LinkedNode, Side, Span, SyntaxKind};
-use typst_as_library::TypstWrapperWorld;
+use typst::syntax::{FileId, LinkedNode, Side, Span, SyntaxKind};
+use typst_as_library::{TypstWrapperWorld, project_file_id, project_path_of};
 use typst_ide::{Jump, jump_from_click};
 use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
@@ -35,6 +35,119 @@ fn current_dir() -> String {
 /// per keystroke (0 recompiles everything: 1.5 s). 2 rather than 1 leaves room
 /// for one unrelated compile (click-to-source, export) between two keystrokes.
 const COMEMO_MAX_AGE: usize = 2;
+
+// ## Editor sources ############################################################
+
+/// Main file used when the caller does not name one (no project open, tests).
+pub const DEFAULT_MAIN_PATH: &str = "main.typ";
+
+/// The editor content a compile is made from: the main file and, when the
+/// editor shows another project file (an `#include`d chapter…), that file
+/// with its unsaved content. Every other file is read from the disk.
+///
+/// A plain `&str` (or `&String`) converts into the main source alone, at
+/// [`DEFAULT_MAIN_PATH`].
+#[derive(Clone, Copy, Debug)]
+pub struct Sources<'a> {
+    /// Project-relative path of the main file, [`DEFAULT_MAIN_PATH`] if `None`.
+    pub main_path: Option<&'a str>,
+    /// Content of the main file.
+    pub main: &'a str,
+    /// `(project-relative path, content)` of the file shown in the editor
+    /// when it is not the main file. Editor cursors refer to this file.
+    pub active: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Sources<'a> {
+    /// The main source alone, at [`DEFAULT_MAIN_PATH`].
+    pub fn main_only(main: &'a str) -> Self {
+        Self {
+            main_path: None,
+            main,
+            active: None,
+        }
+    }
+
+    fn main_path(&self) -> &'a str {
+        self.main_path.unwrap_or(DEFAULT_MAIN_PATH)
+    }
+
+    /// Project-relative path of the file editor cursors refer to.
+    fn cursor_path(&self) -> &'a str {
+        self.active
+            .map_or_else(|| self.main_path(), |(path, _)| path)
+    }
+
+    /// Hash of everything the compile depends on besides the disk.
+    fn hash(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        self.main_path().hash(&mut hasher);
+        self.main.hash(&mut hasher);
+        self.active.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+impl<'a> From<&'a str> for Sources<'a> {
+    fn from(main: &'a str) -> Self {
+        Self::main_only(main)
+    }
+}
+
+impl<'a> From<&'a String> for Sources<'a> {
+    fn from(main: &'a String) -> Self {
+        Self::main_only(main)
+    }
+}
+
+/// Loads `sources` into the persistent preview world, creating the world when
+/// there is none yet or when the project root changed.
+fn load_sources(
+    slot: &mut Option<(TypstWrapperWorld, String)>,
+    root: String,
+    sources: Sources,
+) -> Result<(), String> {
+    // Same project root: only the sources are updated, the file cache stays
+    // warm. First compile or root changed: a fresh world.
+    if slot
+        .as_ref()
+        .is_none_or(|(_, cached_root)| *cached_root != root)
+    {
+        *slot = Some((create_world_with_root(&root, ""), root));
+    }
+    let (world, _) = slot.as_mut().expect("world was just created");
+    world
+        .set_main(sources.main_path(), sources.main)
+        .map_err(|e| e.to_string())?;
+    world.set_overlay(sources.active).map_err(|e| e.to_string())
+}
+
+/// Error diagnostic without a source position.
+fn plain_diagnostic(message: String) -> DiagnosticInfo {
+    DiagnosticInfo {
+        severity: "error".into(),
+        message,
+        hints: vec![],
+        path: None,
+        line: None,
+        column: None,
+        end_line: None,
+        end_column: None,
+    }
+}
+
+/// Path shown for a file: project-relative for project files,
+/// `@namespace/name:version/path` for package files.
+fn display_path(id: FileId) -> String {
+    project_path_of(id).unwrap_or_else(|| match id.root() {
+        typst::syntax::VirtualRoot::Package(spec) => {
+            format!("{spec}{}", id.vpath().get_with_slash())
+        }
+        typst::syntax::VirtualRoot::Project => id.vpath().get_without_slash().to_owned(),
+    })
+}
 
 // ## Persistent world cache ####################################################
 //
@@ -180,7 +293,10 @@ fn extract_images(svg: String, base: &str) -> (String, Vec<u128>) {
 #[derive(Clone)]
 struct LastDocument {
     source_hash: u64,
-    /// Main source the document was compiled from (cheap to clone).
+    /// Project-relative path of `source`.
+    source_path: String,
+    /// Source editor cursors referred to when the document was compiled: the
+    /// active file, or the main file (cheap to clone).
     source: typst::syntax::Source,
     document: Arc<PagedDocument>,
     page_hashes: Arc<Vec<u128>>,
@@ -225,15 +341,6 @@ pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
-/// Hash of the source text used to tag the last-compiled document cache.
-fn hash_source(content: &str) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// A single Typst diagnostic with resolved source position, ready to be
 /// serialized and sent to the frontend.
 #[derive(Serialize, Clone)]
@@ -241,6 +348,10 @@ pub struct DiagnosticInfo {
     pub severity: String, // "error" | "warning"
     pub message: String,
     pub hints: Vec<String>,
+    /// File of the position: project-relative for project files,
+    /// `@namespace/name:version/path` for package files. `None` without a
+    /// position.
+    pub path: Option<String>,
     pub line: Option<u32>,       // 1-based start line
     pub column: Option<u32>,     // 1-based start column
     pub end_line: Option<u32>,   // 1-based end line
@@ -296,6 +407,7 @@ fn collect_diagnostics(
             let hints: Vec<String> = d.hints.iter().map(|h| h.v.to_string()).collect();
 
             // Attempt to resolve the span to a line/column in the source file
+            let path = d.span.id().map(display_path);
             let positions = (|| -> Option<(u32, u32, u32, u32)> {
                 let id = d.span.id()?;
                 let source = world.source(id).ok()?;
@@ -320,6 +432,7 @@ fn collect_diagnostics(
                 severity,
                 message,
                 hints,
+                path,
                 line,
                 column,
                 end_line,
@@ -660,11 +773,18 @@ fn jump_for_cursor(
 ///
 /// Neither the world lock nor the document lock is held during the search,
 /// so it never waits for a running compile.
-pub fn preview_jump(line: u32, column: u32) -> Option<JumpPos> {
+///
+/// `path` is the project-relative file the cursor is in ([`DEFAULT_MAIN_PATH`]
+/// if `None`). `None` when the last compile was made for another file: the
+/// editor recompiles after switching files.
+pub fn preview_jump(path: Option<&str>, line: u32, column: u32) -> Option<JumpPos> {
     let last = last_document()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()?;
+    if last.source_path != path.unwrap_or(DEFAULT_MAIN_PATH) {
+        return None;
+    }
     jump_for_cursor(&last.document, &last.source, line, column)
 }
 
@@ -715,13 +835,17 @@ pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
 /// pages): they are rendered in parallel right away so the following
 /// `preview_pages` call is a cache hit. The page under the cursor is always
 /// prerendered.
-pub fn compile_to_preview_html(
+///
+/// `cursor` is in `sources.active` when there is one, otherwise in the main
+/// file.
+pub fn compile_to_preview_html<'a>(
     root: Option<&str>,
-    content: &str,
+    sources: impl Into<Sources<'a>>,
     cursor: Option<(u32, u32)>,
     prerender: &[usize],
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
     let t_total = Instant::now();
+    let sources = sources.into();
 
     let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
 
@@ -735,17 +859,8 @@ pub fn compile_to_preview_html(
         let mut world_guard = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        match world_guard.as_mut() {
-            Some((world, cached_root)) if *cached_root == root_str => {
-                // Same project root: update only the source; keep file cache warm.
-                world.reset_source(content);
-            }
-            _ => {
-                // First compile or root changed: create a fresh world.
-                let new_world = create_world_with_root(&root_str, content);
-                *world_guard = Some((new_world, root_str));
-            }
-        }
+        load_sources(&mut world_guard, root_str, sources)
+            .map_err(|message| vec![plain_diagnostic(message)])?;
         let (world, _) = world_guard.as_mut().unwrap();
         let world_ms = t_world.elapsed().as_millis() as u64;
 
@@ -771,10 +886,11 @@ pub fn compile_to_preview_html(
 
         let document = Arc::new(document);
 
-        // Compute the preview jump position corresponding to the editor cursor
-        let source = world
-            .source(world.main())
-            .unwrap_or_else(|_| typst::syntax::Source::detached(content));
+        // Compute the preview jump position corresponding to the editor cursor,
+        // in the file the cursor is in (the active file or the main file).
+        let source = project_file_id(sources.cursor_path())
+            .and_then(|id| world.source(id))
+            .unwrap_or_else(|_| typst::syntax::Source::detached(sources.main));
         let jump_pos =
             cursor.and_then(|(line, col)| jump_for_cursor(&document, &source, line, col));
 
@@ -800,7 +916,8 @@ pub fn compile_to_preview_html(
         .collect();
 
     let last = LastDocument {
-        source_hash: hash_source(content),
+        source_hash: sources.hash(),
+        source_path: sources.cursor_path().to_owned(),
         source,
         document: Arc::clone(&document),
         page_hashes: Arc::clone(&page_hashes),
@@ -940,6 +1057,9 @@ pub fn preview_pages(requests: &[(usize, String)]) -> Vec<RenderedPage> {
 /// Result of resolving a click in the preview back to a source position.
 #[derive(Serialize)]
 pub struct ClickResult {
+    /// Project-relative path of the clicked file (clicks on package content
+    /// resolve to nothing).
+    pub path: String,
     pub line: u32,
     pub column: u32,
 }
@@ -949,15 +1069,16 @@ pub struct ClickResult {
 /// Uses the persistent preview world (same cache as `compile_to_preview_html`).
 /// The source is re-compiled to find the exact glyph under `(page, x, y)`;
 /// comemo's memoization makes this near-instant when the source hasn't changed.
-pub fn resolve_click(
+pub fn resolve_click<'a>(
     root: Option<&str>,
-    content: &str,
+    sources: impl Into<Sources<'a>>,
     page: usize,
     x: f64,
     y: f64,
 ) -> Option<ClickResult> {
+    let sources = sources.into();
     let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
-    let source_hash = hash_source(content);
+    let source_hash = sources.hash();
 
     // Try to reuse the last successfully compiled document when the source
     // hash matches, avoiding a second compile on every preview click.
@@ -970,13 +1091,12 @@ pub fn resolve_click(
     let mut world_guard = preview_world_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let (world, cached_root) = world_guard.as_mut()?;
-
-    // Ensure the world has the correct root and source.
-    if *cached_root != root_str {
+    // Only the world the preview compiled in can resolve its clicks.
+    if world_guard.as_ref()?.1 != root_str {
         return None;
     }
-    world.reset_source(content);
+    load_sources(&mut world_guard, root_str, sources).ok()?;
+    let (world, _) = world_guard.as_mut()?;
 
     let document: Arc<PagedDocument> = match cached_document {
         Some(doc) => doc,
@@ -994,9 +1114,10 @@ pub fn resolve_click(
         Jump::File(id, off) => (id, off),
         Jump::Url(_) | Jump::Position(_) => return None,
     };
+    let path = project_path_of(file_id)?;
     let source = world.source(file_id).ok()?;
     let (line, column) = source_byte_to_line_col(&source, offset);
-    Some(ClickResult { line, column })
+    Some(ClickResult { path, line, column })
 }
 
 /// Clears the file cache of the persistent preview world.
@@ -1022,7 +1143,11 @@ pub fn invalidate_preview_file_cache(path: Option<&str>) {
 
 /// Compiles Typst source to raw PDF bytes
 /// `root` should be the open project directory.
-pub fn compile_to_pdf(root: Option<&str>, content: &str) -> Result<Vec<u8>, String> {
+pub fn compile_to_pdf<'a>(
+    root: Option<&str>,
+    sources: impl Into<Sources<'a>>,
+) -> Result<Vec<u8>, String> {
+    let sources = sources.into();
     let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
 
     // Reuse the persistent preview world when the root matches: this keeps the
@@ -1031,15 +1156,7 @@ pub fn compile_to_pdf(root: Option<&str>, content: &str) -> Result<Vec<u8>, Stri
         let mut world_guard = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let needs_new_world = world_guard
-            .as_ref()
-            .is_none_or(|(_, cached_root)| *cached_root != root_str);
-        if needs_new_world {
-            let new_world = create_world_with_root(&root_str, content);
-            *world_guard = Some((new_world, root_str));
-        } else {
-            world_guard.as_mut().unwrap().0.reset_source(content);
-        }
+        load_sources(&mut world_guard, root_str, sources)?;
         let (world, _) = world_guard.as_mut().unwrap();
         typst::compile(world as &_)
             .output
@@ -1299,15 +1416,15 @@ mod tests {
     fn preview_jump_matches_the_compile_jump_without_compiling() {
         let _guard = preview_test_lock();
         reset_preview_state();
-        assert!(preview_jump(1, 1).is_none(), "nothing compiled yet");
+        assert!(preview_jump(None, 1, 1).is_none(), "nothing compiled yet");
         let src = on_page_two("Hello wonderful world");
         let compiled = jump_at(&src, 3, 10).expect("jump");
-        let moved = preview_jump(3, 10).expect("jump without compile");
+        let moved = preview_jump(None, 3, 10).expect("jump without compile");
         assert_eq!(
             (moved.page, moved.x, moved.y),
             (compiled.page, compiled.x, compiled.y)
         );
-        assert_eq!(preview_jump(1, 1).map(|j| j.page), Some(1));
+        assert_eq!(preview_jump(None, 1, 1).map(|j| j.page), Some(1));
     }
 
     #[test]
@@ -1474,5 +1591,184 @@ mod tests {
             preview_pages(&[(1, second.page_hashes[1].clone())]).len(),
             1
         );
+    }
+
+    // ## Multi-file projects ###################################################
+
+    /// A project `main.typ` + `chapters/intro.typ` (included), in a temp dir.
+    fn multi_file_project(intro: &str) -> (tempfile::TempDir, String, String) {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("chapters")).unwrap();
+        fs::write(dir.path().join("chapters/intro.typ"), intro).unwrap();
+        let main = "= Main title\nIntro line in main.\n\n#include \"chapters/intro.typ\"\n\n= Conclusion\n";
+        fs::write(dir.path().join("main.typ"), main).unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        (dir, root, main.to_owned())
+    }
+
+    /// First click on page 1 that resolves to `path`, sweeping the page.
+    fn click_into(root: &str, sources: Sources, path: &str) -> Option<ClickResult> {
+        for y in (60..400).step_by(4) {
+            for x in [75.0, 85.0, 95.0] {
+                if let Some(hit) = resolve_click(Some(root), sources, 1, x, y as f64)
+                    && hit.path == path
+                {
+                    return Some(hit);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn diagnostics_name_the_file_they_are_in() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) =
+            multi_file_project("== Intro chapter\nSome text.\n\n#undefined_function()\n");
+        let Err(diags) = compile_to_preview_html(Some(&root), &main, None, &[]) else {
+            panic!("the included file has an error");
+        };
+        let d = &diags[0];
+        assert_eq!(d.path.as_deref(), Some("chapters/intro.typ"));
+        assert_eq!((d.line, d.column), (Some(4), Some(2)));
+    }
+
+    #[test]
+    fn diagnostics_in_the_main_file_name_it() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main: "Hello #nope",
+            active: None,
+        };
+        let Err(diags) = compile_to_preview_html(Some(&root), sources, None, &[]) else {
+            panic!("the main file has an error");
+        };
+        assert_eq!(diags[0].path.as_deref(), Some("main.typ"));
+        assert_eq!(diags[0].line, Some(1));
+    }
+
+    #[test]
+    fn the_active_file_is_compiled_from_its_unsaved_content() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) = multi_file_project("Saved on disk.\n");
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main: &main,
+            active: Some(("chapters/intro.typ", "Typed #undefined_function()")),
+        };
+        // The disk version compiles, the editor version does not.
+        assert!(compile_to_preview_html(Some(&root), &main, None, &[]).is_ok());
+        let Err(diags) = compile_to_preview_html(Some(&root), sources, None, &[]) else {
+            panic!("the unsaved content must be compiled, not the disk");
+        };
+        assert_eq!(diags[0].path.as_deref(), Some("chapters/intro.typ"));
+        // Dropping the overlay serves the disk again.
+        assert!(compile_to_preview_html(Some(&root), &main, None, &[]).is_ok());
+    }
+
+    #[test]
+    fn clicks_on_included_content_resolve_to_the_included_file() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) = multi_file_project("== Intro chapter\nSome text.\n");
+        let sources = Sources::main_only(&main);
+        compile_to_preview_html(Some(&root), sources, None, &[])
+            .ok()
+            .expect("compile");
+        let hit = click_into(&root, sources, "chapters/intro.typ")
+            .expect("the included chapter is rendered on page 1");
+        assert!((1..=2).contains(&hit.line), "line {}", hit.line);
+        let main_hit = click_into(&root, sources, "main.typ").expect("main text is rendered too");
+        assert_eq!(main_hit.path, "main.typ");
+    }
+
+    #[test]
+    fn the_cursor_of_the_active_file_is_followed_in_the_preview() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) = multi_file_project("== Intro chapter\nSome text.\n");
+        let intro = "== Intro chapter\nSome text.\n";
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main: &main,
+            active: Some(("chapters/intro.typ", intro)),
+        };
+        let res = compile_to_preview_html(Some(&root), sources, Some((2, 3)), &[])
+            .ok()
+            .expect("compile");
+        let jump = res
+            .jump_pos
+            .expect("the cursor in the chapter has a preview position");
+        // The chapter comes after the main title and its first line.
+        assert!(jump.y > 80.0, "y = {}", jump.y);
+        // Without compiling: the same file answers, another one does not.
+        let again = preview_jump(Some("chapters/intro.typ"), 2, 3).expect("same file");
+        assert_eq!((again.page, again.y), (jump.page, jump.y));
+        assert!(preview_jump(Some("main.typ"), 1, 1).is_none());
+        assert!(preview_jump(None, 1, 1).is_none());
+    }
+
+    #[test]
+    fn a_main_file_other_than_main_typ_resolves_its_includes() {
+        let _guard = preview_test_lock();
+        let (dir, root, _) = multi_file_project("Chapter text.\n");
+        fs::create_dir(dir.path().join("report")).unwrap();
+        fs::write(dir.path().join("report/part.typ"), "Part text.\n").unwrap();
+        // Relative paths are resolved from the main file's directory.
+        let sources = Sources {
+            main_path: Some("report/report.typ"),
+            main: "#include \"part.typ\"\n#include \"/chapters/intro.typ\"",
+            active: None,
+        };
+        let res = compile_to_preview_html(Some(&root), sources, None, &[]);
+        assert!(res.is_ok(), "includes relative to report/ must resolve");
+    }
+
+    #[test]
+    fn the_preview_can_alternate_between_the_main_file_and_a_chapter_alone() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) = multi_file_project("Saved on disk.\n");
+        let chapter_alone = |content| Sources {
+            main_path: Some("chapters/intro.typ"),
+            main: content,
+            active: None,
+        };
+        // The chapter alone, with an error typed in the editor.
+        let Err(diags) = compile_to_preview_html(
+            Some(&root),
+            chapter_alone("Typed #undefined_function()"),
+            None,
+            &[],
+        ) else {
+            panic!("the chapter's editor content must be compiled");
+        };
+        assert_eq!(diags[0].path.as_deref(), Some("chapters/intro.typ"));
+        // Back to the main file with the fixed chapter: the error is gone.
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main: &main,
+            active: Some(("chapters/intro.typ", "Fixed.")),
+        };
+        assert!(compile_to_preview_html(Some(&root), sources, None, &[]).is_ok());
+        // And the chapter alone again, from the same world.
+        assert!(compile_to_preview_html(Some(&root), chapter_alone("Fixed."), None, &[]).is_ok());
+    }
+
+    #[test]
+    fn main_paths_escaping_the_root_are_rejected() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("x");
+        let sources = Sources {
+            main_path: Some("../outside.typ"),
+            main: "Hello",
+            active: None,
+        };
+        assert!(compile_to_preview_html(Some(&root), sources, None, &[]).is_err());
+        let sources = Sources {
+            main_path: None,
+            main: "Hello",
+            active: Some(("../../etc/x.typ", "Hi")),
+        };
+        assert!(compile_to_preview_html(Some(&root), sources, None, &[]).is_err());
     }
 }

@@ -35,6 +35,20 @@ import { exportConfig, importConfig } from "./config.js";
 import { getThemeMode, initColorScheme, openThemesFolder } from "./color-scheme.js";
 import { openThemePicker } from "./theme-picker.js";
 import { readImage } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  initWorkspace,
+  resetWorkspace,
+  revealSourcePosition,
+  getActivePath,
+  getPreviewPath,
+  getCompileSources,
+  getExportSources,
+  getPreviewLength,
+  setDiagnostics,
+  onActiveFileChange,
+  onPreviewTargetChange,
+} from "./workspace.js";
+import { initFileSwitcher, openSwitcher } from "./file-switcher.js";
 import { t, initI18n, setLang } from '../i18n/index.js'
 
 async function main() {
@@ -65,6 +79,8 @@ async function main() {
   const draft = await readDraft();
   if (draft) editor.setValue(draft);
   window.__typstEditor = editor;
+  // Project files open in the editor (main file + included chapters…).
+  initWorkspace(editor);
   const { invoke } = window.__TAURI__.core;
   const editorDomNode = editor.getDomNode();
   const editorTextarea = editorDomNode?.querySelector("textarea");
@@ -166,14 +182,19 @@ async function main() {
   const frame = document.getElementById("preview-frame");
 
   initPreview({
-    getSource: () => editor.getValue(),
-    getSourceLength: () => editor.getModel()?.getValueLength() ?? 0,
+    // The main file is compiled, with the unsaved content of the file shown
+    // in the editor when it is another one; or that file on its own when the
+    // switcher's "preview the open file" option is on (see workspace.js).
+    getSources: () => getCompileSources(),
+    getSourceLength: () => getPreviewLength(),
     onChange: (cb) => editor.onDidChangeModelContent(cb),
     getCursor: () => editor.getPosition(),
+    getCursorPath: () => getActivePath(),
     onCursorChange: (cb) => editor.onDidChangeCursorPosition(cb),
     preview,
     frame,
-    onDiagnostics: (diagnostics) => applyMonacoMarkers(editor, diagnostics),
+    formatDiagnostic,
+    onDiagnostics: (diagnostics) => setDiagnostics(diagnostics),
     autoFit: true,
     onZoomChange: updateZoomPreview,
     onSuccess: () => { writeToConsole("success", t('toast.compile_success')); clearConsoleErrorUnread(); },
@@ -184,13 +205,14 @@ async function main() {
       if (autoShow && !ignored) showConsole();
       else markConsoleErrorUnread();
     },
-    onClickRegion: (region) => {
-      editor.setPosition({ lineNumber: region.line, column: region.column });
-      editor.revealPositionInCenter({ lineNumber: region.line, column: region.column });
-      // Defer focus to let the browser finish processing the iframe click
-      setTimeout(() => editor.focus(), 0);
-    },
+    onClickRegion: (region) => revealSourcePosition(region),
   });
+
+  // Another file in the editor: recompile, the preview follows its cursor
+  // (and a freshly opened project gets its first preview).
+  onActiveFileChange(() => forceCompile());
+  onPreviewTargetChange(() => forceCompile());
+  initFileSwitcher();
 
   // ## External preview window toggle ##############################
   // Main-window side of the "preview in a separate window" mode: menu
@@ -221,9 +243,12 @@ async function main() {
   // ## Autosave ###################################################
   // Only mark as unsaved on keystroke, defer getValue() until the debounce fires
   // to avoid blocking the input pipeline with a full-buffer serialization
+  // The file is captured now (with its model): a debounce that fires after
+  // switching files still writes the content to the file it was typed in.
   editor.onDidChangeModelContent(() => {
     notifySaveIndicator(true);
-    scheduleAutosave(() => editor.getValue());
+    const model = editor.getModel();
+    scheduleAutosave(() => model.getValue(), getActivePath());
   });
 
   // ## Shortcuts ##################################################
@@ -233,16 +258,17 @@ async function main() {
     onEditorZoomIn: () => editorZoomIn(),
     onEditorZoomOut: () => editorZoomOut(),
     onEditorZoomReset: () => editorZoomReset(),
-    onNewProject: () => createNewProject((content) => editor.setValue(content)),
-    onOpenProject: () => openProject((content) => editor.setValue(content)),
+    onNewProject: () => createNewProject(resetWorkspace),
+    onOpenProject: () => openProject(resetWorkspace),
     onExportPDF: () => savePdf(editor),
     onInsertComment: () => insertComment(),
     onOpenCommentBook: () => openCommentBook(),
+    onOpenFileSwitcher: () => openSwitcher(),
   });
 
   // ## Toolbar menu actions #######################################
-  bindMenuAction("new-project", () => createNewProject((content) => editor.setValue(content)));
-  bindMenuAction("open-project", () => openProject((content) => editor.setValue(content)));
+  bindMenuAction("new-project", () => createNewProject(resetWorkspace));
+  bindMenuAction("open-project", () => openProject(resetWorkspace));
   bindMenuAction("export-pdf-as", () => savePdf(editor, true));
   bindMenuAction("action-undo", () => editor.trigger("", "undo", null));
   bindMenuAction("action-redo", () => editor.trigger("", "redo", null));
@@ -266,7 +292,7 @@ async function main() {
 
   // Save project
   bindMenuAction("unsaved-btn", () =>
-    createNewProject((content) => editor.setValue(content), editor.getValue()),
+    createNewProject(resetWorkspace, editor.getValue()),
   );
 
   // Open history modal
@@ -639,24 +665,14 @@ async function readNativeImagePayload() {
   }
 }
 
-// Sets Monaco editor markers (squiggly underlines) from Typst DiagnosticInfo[]
-function applyMonacoMarkers(editor, diagnostics) {
-  const model = editor.getModel();
-  if (!model) return;
-  const markers = diagnostics.map((d) => ({
-    severity:
-      d.severity === "error"
-        ? monaco.MarkerSeverity.Error
-        : monaco.MarkerSeverity.Warning,
-    message: d.hints?.length
-      ? `${d.message}\nHint: ${d.hints.join("\n")}`
-      : d.message,
-    startLineNumber: d.line ?? 1,
-    startColumn: d.column ?? 1,
-    endLineNumber: d.end_line ?? d.line ?? 1,
-    endColumn: d.end_column ?? (d.column != null ? d.column + 1 : 2),
-  }));
-    monaco.editor.setModelMarkers(model, "typst", markers);
+// One-line text of a Typst diagnostic for the console and the preview: the
+// file is named when it is not the compiled file (multi-file projects).
+function formatDiagnostic(d) {
+  const main = getPreviewPath() ?? "main.typ";
+  const file = d.path && d.path !== main ? d.path : null;
+  const pos = d.line != null ? t("console.diag_position", { line: d.line, column: d.column }) : null;
+  const loc = [file, pos].filter(Boolean).join(", ");
+  return loc ? `${d.message} (${loc})` : d.message;
 }
 
 // Export current source to PDF. The destination path lives Rust-side
@@ -671,9 +687,8 @@ async function savePdf(editor, forcePrompt = false) {
       if (!path) return; // user cancelled
       sessionStorage.setItem("pdf-export-path", path);
     }
-    await invoke("export_pdf", {
-      source: editor.getValue(),
-    });
+    // Always the main file, with the unsaved content of the file in the editor.
+    await invoke("export_pdf", getExportSources());
     writeToConsole("success", t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
     showToast('success', t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
   } catch (err) {

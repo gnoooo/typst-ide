@@ -21,6 +21,13 @@ vi.mock('../src/js/toast.js', () => ({ showToast: vi.fn() }));
 vi.mock('../src/js/editor.js', () => ({
     getEditor: () => ({ getModel: () => ({}), getValue, setValue: vi.fn() }),
 }));
+vi.mock('../src/js/workspace.js', () => ({
+    getActiveFilePath: () => PATH,
+    getActivePath: () => 'main.typ',
+    getSavedHash: () => null,
+    onActiveFileChange: vi.fn(),
+    setActiveSavedHash: vi.fn(),
+}));
 vi.mock('../src/js/project.js', () => ({
     getCurrentProject: () => project,
     isSaveInFlight: () => saveInFlight,

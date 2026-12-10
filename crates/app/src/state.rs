@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    DiagnosticInfo, PreviewResult, catch_panic, compile_to_preview_html, warm_up,
+    DiagnosticInfo, PreviewResult, Sources, catch_panic, compile_to_preview_html, warm_up,
 };
 
 /// Tauri-managed state for the notes database
@@ -27,7 +27,12 @@ pub struct PdfExportPathState(pub Mutex<Option<std::path::PathBuf>>);
 /// A single preview compile request sent to the worker.
 pub struct CompileRequest {
     pub root: Option<String>,
+    /// Project-relative path of the main file (`main.typ` when `None`).
+    pub main_path: Option<String>,
+    /// Content of the main file.
     pub source: String,
+    /// `(path, content)` of the other project file shown in the editor.
+    pub active: Option<(String, String)>,
     pub cursor: Option<(u32, u32)>,
     /// Pages the preview shows: rendered right after the compile so the
     /// preview's `preview_pages` call that follows is a cache hit.
@@ -41,6 +46,7 @@ pub fn panic_diagnostic(error: &str) -> DiagnosticInfo {
         severity: "error".into(),
         message: i18n::tf("backend.preview.typst_panic", &[("error", error)]),
         hints: vec![],
+        path: None,
         line: None,
         column: None,
         end_line: None,
@@ -73,9 +79,17 @@ impl CompileState {
                 // A Typst panic must not kill the worker (nor the app): report
                 // it as a diagnostic, the preview state is reset meanwhile.
                 let result = catch_panic(|| {
+                    let sources = Sources {
+                        main_path: latest.main_path.as_deref(),
+                        main: &latest.source,
+                        active: latest
+                            .active
+                            .as_ref()
+                            .map(|(path, content)| (path.as_str(), content.as_str())),
+                    };
                     compile_to_preview_html(
                         latest.root.as_deref(),
-                        &latest.source,
+                        sources,
                         latest.cursor,
                         &latest.prerender,
                     )

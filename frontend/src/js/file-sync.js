@@ -1,5 +1,6 @@
 /**
- * External-change detection for the currently open file.
+ * External-change detection for the file shown in the editor (the main file
+ * or another project file, see workspace.js).
  *
  * Periodically checks a cheap change marker of the file (`file_stat`: size +
  * mtime, Rust side). Only when it moved is the file hashed (`file_hash`, FNV-1a
@@ -27,6 +28,13 @@ import {
     onSaved,
 } from './project.js';
 import { hashText } from './file-hash.js';
+import {
+    getActiveFilePath,
+    getActivePath,
+    getSavedHash,
+    onActiveFileChange,
+    setActiveSavedHash,
+} from './workspace.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -61,8 +69,8 @@ function setButtonsVisible(visible) {
 }
 
 function currentFilePath() {
-    const project = getCurrentProject();
-    return project ? `${project.path}/${project.typFile}` : null;
+    if (!getCurrentProject()) return null;
+    return getActiveFilePath();
 }
 
 /**
@@ -153,6 +161,7 @@ async function handleSave() {
 
     try {
         _lastSavedHash = await invoke('save_file', { path, content: editor.getValue() });
+        setActiveSavedHash(_lastSavedHash);
         notifySaveIndicator(false);
         showToast('success', t('filesync.saved'));
     } catch (err) {
@@ -183,6 +192,7 @@ async function handleReload() {
         const content = await invoke('read_file', { path });
         editor.setValue(content);
         _lastSavedHash = hashText(content);
+        setActiveSavedHash(_lastSavedHash);
         _lastStat = null;
         showToast('success', t('filesync.reloaded'));
     } catch (err) {
@@ -208,6 +218,16 @@ export function initFileSync() {
         _lastSavedHash = null;
         _lastStat = null;
         // Recompute after the editor content has been set (next tick)
+        setTimeout(checkFileSync, 0);
+    });
+
+    // Another file in the editor: compare the disk with what was last read
+    // from / written to that file (an open file modified externally while
+    // the editor showed another one is flagged when coming back to it).
+    onActiveFileChange(() => {
+        _lastSavedHash = getSavedHash(getActivePath());
+        _lastStat = null;
+        setButtonsVisible(false);
         setTimeout(checkFileSync, 0);
     });
 

@@ -23,7 +23,11 @@
  *
  * ## API
  * initPreview(opts)
- *  * opts.getSource() -> string: returns the current editor content
+ *  * opts.getSources() -> { source, mainPath, active }: the main file content and
+ *    path, and the other file shown in the editor (see workspace.js); or
+ *    opts.getSource() -> string for a single file
+ *  * opts.getCursorPath() -> string|null: project-relative file of the cursor
+ *  * opts.formatDiagnostic(d) -> string: one-line text of a diagnostic
  *  * opts.onChange(cb) -> void: registers `cb` to be called whenever the source changes
  *  * opts.preview: HTMLElement container for the preview (used to show error messages)
  *  * opts.frame: HTMLIFrameElement where the compiled HTML should be written
@@ -363,7 +367,10 @@ export function adaptiveThrottleGap(charCount, compileMs = null) {
  * Stores opts so that forceCompile() can be called from outside without arguments
  *
  * @param {object} opts
- * @param {() => string}      opts.getSource      Current editor content
+ * @param {() => object}      [opts.getSources]   Compile sources, see `_sources`
+ * @param {() => string}      [opts.getSource]    Main file content (single-file callers)
+ * @param {() => string|null} [opts.getCursorPath] Project-relative file of the cursor
+ * @param {(d) => string}     [opts.formatDiagnostic] One-line text of a diagnostic
  * @param {(cb) => void}      opts.onChange       Called on every editor change
  * @param {HTMLElement}       opts.preview
  * @param {HTMLIFrameElement} opts.frame
@@ -540,7 +547,7 @@ async function _followCursor() {
     if (!cursor) return;
     let jumpPos;
     try {
-        jumpPos = await invoke('preview_jump', { cursor });
+        jumpPos = await invoke('preview_jump', { cursor, path: _opts.getCursorPath?.() ?? null });
     } catch (error) {
         console.warn('[preview] preview_jump failed', error);
         return;
@@ -562,6 +569,15 @@ let _lastCompileEnd = 0;
 let _lastCompileMs = null;
 
 // ### Compile scheduler ########################################################
+
+/**
+ * Arguments of a compile: `opts.getSources()`, or the single-file
+ * `opts.getSource()` (main file at its default path).
+ * @returns {{ source: string, mainPath?: string|null, active?: {path: string, content: string}|null }}
+ */
+function _sources() {
+    return _opts.getSources ? _opts.getSources() : { source: _opts.getSource() };
+}
 
 function scheduleCompile() {
     if (_compileRunning) {
@@ -594,17 +610,17 @@ async function _runCompile() {
 
     _compileRunning = true;
     _pendingRun = false;
-    const { getSource, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError } = _opts;
+    const { preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError } = _opts;
 
     // No yield needed: the debounce (100-500ms) already ensures Monaco has processed all keystrokes before we reach here.
     // Adding a requestAnimationFrame+setTimeout here was firing between GTK IME key events (e.g. between Shift keydown and a letter keydown),
     // corrupting WebKitGTK's input method state and causing the first Shift+Letter after a selection to be silently dropped
-    const source = getSource();
+    const sources = _sources();
     _editedSinceCompile = false;
-    _lastSourceLength = source.length;
+    _lastSourceLength = sources.source.length + (sources.active?.content.length ?? 0);
     const start = performance.now();
     try {
-        await _doCompile(source, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError);
+        await _doCompile(sources, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError);
     } finally {
         _compileRunning = false;
         _lastCompileEnd = performance.now();
@@ -820,10 +836,10 @@ export function setupPreviewClickHandler(frame, onRegion) {
  * editor source and asks the caller to move the cursor to the result.
  */
 async function handleRegionClick(page, x, y) {
-    const source = _opts.getSource();
+    const sources = _sources();
     try {
         const result = await invoke('resolve_preview_click', {
-            source,
+            ...sources,
             page,
             x,
             y,
@@ -921,13 +937,13 @@ async function _renderUpdate(frame, preview, layout, opts, errorVersion) {
     _refreshVisiblePages(frame);
 }
 
-async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError) {
+async function _doCompile(sources, preview, frame, onDiagnostics, getCursor, onZoomChange, onSuccess, onError) {
     const cursor = getCursor?.() ?? null;
     const external = isExternalPreviewActive();
     const t0 = performance.now();
     try {
         const result = await invoke('render_preview', {
-            source,
+            ...sources,
             cursor,
             prerender: external ? _externalVisible : getVisiblePages(),
         });
@@ -971,10 +987,7 @@ async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZo
         const diagnostics = Array.isArray(error) ? error : [];
         onDiagnostics?.(diagnostics);
         const msg = diagnostics.length > 0
-            ? diagnostics.map(d => {
-                const loc = d.line != null ? ` (ligne ${d.line}, col ${d.column})` : '';
-                return `${d.message}${loc}`;
-              }).join('\n')
+            ? diagnostics.map(_opts?.formatDiagnostic ?? formatDiagnostic).join('\n')
             : String(error);
         if (isExternalPreviewActive()) {
             window.__TAURI__.event.emit('preview:update', { hasError: true, message: msg });
@@ -983,6 +996,15 @@ async function _doCompile(source, preview, frame, onDiagnostics, getCursor, onZo
         }
         onError?.(diagnostics, msg);
     }
+}
+
+/**
+ * Default one-line text of a diagnostic (`opts.formatDiagnostic` replaces it).
+ * @param {{message: string, line?: number|null, column?: number|null}} d
+ */
+function formatDiagnostic(d) {
+    const loc = d.line != null ? ` (ligne ${d.line}, col ${d.column})` : '';
+    return `${d.message}${loc}`;
 }
 
 export function zoomPreviewIn(frameEl, previewEl)    { setPreviewZoom(previewZoom + 10, frameEl, previewEl); }

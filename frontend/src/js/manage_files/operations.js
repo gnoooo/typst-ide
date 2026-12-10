@@ -3,7 +3,8 @@ const { invoke } = window.__TAURI__.core;
 import { t } from '../../i18n/index.js';
 import { openModal, showConfirm, showPrompt } from "../modal.js";
 import { showToast } from "../toast.js";
-import { getCurrentProject } from "../project.js";
+import { getCurrentProject, flushPendingSave } from "../project.js";
+import { renameOpenFiles, closeDeletedFiles } from "../workspace.js";
 import { getEditor } from "../editor.js";
 import { wireGet } from "./wire.js";
 import { getFiles, filterFiles, addExpanded, removeExpandedWithPrefix } from "./state.js";
@@ -45,11 +46,16 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
     if (!confirmed) return;
   }
 
+  // A pending autosave of the moved file (open in the editor) would recreate
+  // it at its old path: write it first.
+  if (!(await flushPendingSave())) return;
+
   try {
     await invoke("rename_file", {
       oldPath: `${project.path}/${relPath}`,
       newPath: `${project.path}/${newRelPath}`,
     });
+    renameOpenFiles(buildPathMapping(relPath, newRelPath));
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (targetDir) addExpanded(targetDir);
     showToast("success", t('file.moved', { name: fileName }));
@@ -93,11 +99,15 @@ export async function handleRename(relPath, container) {
     return;
   }
 
+  // Same as a move: never let the autosave recreate the old name.
+  if (!(await flushPendingSave())) return;
+
   try {
     await invoke("rename_file", {
       oldPath: `${project.path}/${relPath}`,
       newPath: `${project.path}/${newRelPath}`,
     });
+    renameOpenFiles(buildPathMapping(relPath, newRelPath));
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (parentDir) addExpanded(parentDir);
     showToast("success", t('file.renamed', { name: newName }));
@@ -308,6 +318,8 @@ export async function handleDelete(relativePath, li, row, container) {
 
   try {
     await invoke("delete_file_or_dir", { path: `${project.path}/${relativePath}`});
+    // Open copies of the deleted file(s) are closed, their pending autosave dropped.
+    closeDeletedFiles(relativePath);
     await invoke("invalidate_file_cache", { path: `${project.path}/${relativePath}` });
     showToast("success", t('file.deleted', { name: relativePath }));
     filterFiles(f => f.relative_path !== relativePath && !f.relative_path.startsWith(relativePath + "/"));

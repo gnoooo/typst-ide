@@ -516,5 +516,25 @@
   "backend.preview.typst_panic": "Typst crashed while compiling ({error}). The preview was reset, edit the document to retry.",
   "backend.preview.window_title": "Typst IDE: Preview",
 
+  "switcher.title": "File shown in the editor (Ctrl+P)",
+  "switcher.search": "Filter files…",
+  "switcher.main_tag": "main",
+  "switcher.main_hint": "Main file: the one compiled and exported",
+  "switcher.unsaved": "Changes not saved yet",
+  "switcher.has_errors": "This file has errors",
+  "switcher.empty": "No .typ file in the project.",
+  "switcher.no_results": "No matching file.",
+  "switcher.loading": "Loading…",
+  "switcher.list_error": "Could not list the files: {error}",
+  "switcher.manage": "Manage files…",
+  "switcher.preview_open": "Preview the open file alone",
+  "switcher.preview_open_hint": "Checked: the preview compiles the file shown in the editor as a document of its own. Unchecked: it compiles the main file. The PDF export always compiles the main file.",
+  "switcher.previewing_open": "The preview shows this file alone, not the main file",
+  "switcher.preview_target": "Shown in the preview",
+  "shortcut.open_file": "Open a project file",
+  "workspace.switch_save_error": "Saving {name} failed: the file stays open so nothing is lost.",
+  "workspace.open_error": "Could not open {name}: {error}",
+  "console.diag_position": "line {line}, col {column}",
+
   "backend.portal.open_failed": "Could not open {path}: {error}"
 }

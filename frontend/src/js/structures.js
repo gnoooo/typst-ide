@@ -8,6 +8,7 @@
 import { t } from '../i18n/index.js'
 import { getCurrentFontFamily, getEditor } from './editor'
 import { escapeTypstContent, escapeTypstString } from './utils/escape.js';
+import { pathFromActiveFile } from './workspace.js';
 import { openModal } from './modal';
 import { showToast } from './toast';
 import { getCurrentProject } from './project';
@@ -574,7 +575,8 @@ export const STRUCT_ELEMENTS = [
           });
           if (!relativePath) return;
           const pathInput = document.getElementById('structures-figure-input-path');
-          if (pathInput) pathInput.value = relativePath;
+          // Spelled from the file in the editor (root-absolute from a subfolder).
+          if (pathInput) pathInput.value = pathFromActiveFile(relativePath);
           await updatePreview();
           document.getElementById('structures-figure-input-caption')?.focus();
         } catch (error) {

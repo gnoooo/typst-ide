@@ -332,7 +332,7 @@ describe('cursor follow without compiling', () => {
     const hooks = await started();
     hooks.cursor();
     await vi.waitFor(() => expect(jumpsEmitted()).toHaveLength(1));
-    expect(calls('preview_jump')[0]).toEqual({ cursor: { lineNumber: 1, column: 3 } });
+    expect(calls('preview_jump')[0]).toEqual({ cursor: { lineNumber: 1, column: 3 }, path: null });
     expect(jumpsEmitted()[0][1]).toEqual({ jumpPos: { page: 1, x: 10, y: 20 } });
     expect(calls('render_preview')).toHaveLength(1);
   });
