@@ -369,6 +369,29 @@
                         </button>
                     </span>
 
+                    <!-- File shown in the editor (project .typ files), see file-switcher.js -->
+                    <div class="menu-item" id="file-switcher" hidden>
+                        <button class="tool-btn menu-trigger" id="file-switcher-btn" data-i18n-title="switcher.title">
+                            <span class="material-symbols-outlined file-switcher-icon">description</span>
+                            <span id="file-switcher-name" class="file-switcher-name"></span>
+                            <span id="file-switcher-dot" class="file-switcher-dot" hidden>&#9679;</span>
+                            <span class="material-symbols-outlined file-switcher-chevron">expand_more</span>
+                        </button>
+                        <div class="dropdown file-switcher-dropdown" id="file-switcher-dropdown">
+                            <div class="file-switcher-search">
+                                <span class="material-symbols-outlined">search</span>
+                                <input type="text" id="file-switcher-input" data-i18n-placeholder="switcher.search" spellcheck="false" autocomplete="off" />
+                                <kbd class="kbd kbd-md">ctrl</kbd><kbd class="kbd kbd-md">P</kbd>
+                            </div>
+                            <ul class="file-switcher-list" id="file-switcher-list" role="listbox"></ul>
+                            <div class="separator"></div>
+                            <button class="file-switcher-manage" id="file-switcher-manage">
+                                <span class="material-symbols-outlined">folder_managed</span>
+                                <span data-i18n="switcher.manage">Gérer les fichiers…</span>
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="file-sync-group" id="file-sync-group" hidden>
                         <button class="tool-btn file-sync-btn" id="file-sync-save-btn">
                             <span class="material-symbols-outlined" id="file-sync-save-icon">upload_file</span>

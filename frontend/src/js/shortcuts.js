@@ -10,6 +10,7 @@
  *   Ctrl+U          : Underline (#underline[text])
  *   Ctrl+R          : Trigger compilation
  *   Ctrl+E          : Toggle console
+ *   Ctrl+P          : Open a project file (file switcher)
  *   Ctrl+Shift+N    : New project
  *   Ctrl+Shift+O    : Open project
  *   Ctrl+Shift++    : Zoom in
@@ -38,6 +39,7 @@ import {
  * @param {() => Promise<void>} opts.onExportPDF
  * @param {() => Promise<boolean>} opts.onInsertComment
  * @param {() => void} opts.onOpenCommentBook
+ * @param {() => void} [opts.onOpenFileSwitcher]
  */
 export function registerShortcuts({
   editor,
@@ -50,6 +52,7 @@ export function registerShortcuts({
   onExportPDF,
   onInsertComment,
   onOpenCommentBook,
+  onOpenFileSwitcher,
 }) {
   // ## Monaco custom actions ########################################
   const KM = monaco.KeyMod;
@@ -132,6 +135,14 @@ export function registerShortcuts({
     run: () => onEditorZoomReset(),
   });
 
+  // Also listed in Monaco's command palette (F1).
+  editor.addAction({
+    id: "workspace-open-file",
+    label: t('shortcut.open_file'),
+    keybindings: [KM.CtrlCmd | KC.KeyP],
+    run: () => onOpenFileSwitcher?.(),
+  });
+
   // ## Comment feature (keytags) ###################################
   editor.addAction({
     id: "keytag-insert-comment",
@@ -187,6 +198,13 @@ export function registerShortcuts({
       ) {
         e.preventDefault();
         onExportPDF?.();
+      }
+      // Ctrl+P : file switcher, also when the editor is not focused (the
+      // webview would otherwise open its print dialog).
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyP") {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenFileSwitcher?.();
       }
       // Ctrl+E : toggle the compilation console. This used to be a Monaco-only
       // action, so it did nothing when the editor was not focused and could be

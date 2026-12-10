@@ -46,6 +46,7 @@ import {
   setDiagnostics,
   onActiveFileChange,
 } from "./workspace.js";
+import { initFileSwitcher, openSwitcher } from "./file-switcher.js";
 import { t, initI18n, setLang } from '../i18n/index.js'
 
 async function main() {
@@ -207,6 +208,7 @@ async function main() {
   // Another file in the editor: recompile, the preview follows its cursor
   // (and a freshly opened project gets its first preview).
   onActiveFileChange(() => forceCompile());
+  initFileSwitcher();
 
   // ## External preview window toggle ##############################
   // Main-window side of the "preview in a separate window" mode: menu
@@ -257,6 +259,7 @@ async function main() {
     onExportPDF: () => savePdf(editor),
     onInsertComment: () => insertComment(),
     onOpenCommentBook: () => openCommentBook(),
+    onOpenFileSwitcher: () => openSwitcher(),
   });
 
   // ## Toolbar menu actions #######################################
