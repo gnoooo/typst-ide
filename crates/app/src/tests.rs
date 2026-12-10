@@ -179,8 +179,36 @@ fn suggest_font_returns_none_for_unknown_names() {
     assert!(crate::commands::misc::suggest_font("zzzzz_not_a_font".into()).is_none());
 }
 
+/// Serializes the tests that exercise the preview compile pipeline. The preview
+/// caches (`PREVIEW_WORLD`, `LAST_PREVIEW_HASHES`, `SVG_CACHE`) are process-global
+/// statics shared by every test in this binary, and the harness runs tests in
+/// parallel: without this lock one test would swap the world / changed-pages
+/// baseline under another.
+static PREVIEW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    PREVIEW_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Fetches every page of a preview layout through the `preview_pages` command,
+/// like a preview showing the whole document would.
+fn fetch_all_pages(
+    layout: &typst_ide_core::compiler::PreviewResult,
+) -> Vec<typst_ide_core::compiler::RenderedPage> {
+    let requests = layout
+        .page_hashes
+        .iter()
+        .enumerate()
+        .map(|(index, hash)| {
+            serde_json::from_value(serde_json::json!({ "index": index, "hash": hash })).unwrap()
+        })
+        .collect();
+    tauri::async_runtime::block_on(crate::commands::preview::preview_pages(requests))
+}
+
 #[test]
 fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
+    let _guard = preview_test_lock();
     let app = mock_app();
 
     let result = crate::commands::preview::render_preview(
@@ -188,16 +216,19 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.state::<CompileState>(),
         "Hello world".into(),
         None,
+        Some(vec![0]),
     );
-    let pages = tauri::async_runtime::block_on(result)
+    let layout = tauri::async_runtime::block_on(result)
         .unwrap_or_else(|_| panic!("valid source should compile"));
-    assert!(!pages.pages.is_empty());
-    assert!(pages.pages[0].svg.starts_with("<svg"));
+    let pages = fetch_all_pages(&layout);
+    assert!(!pages.is_empty());
+    assert!(pages[0].svg.starts_with("<svg"));
 
     let errors = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
         app.handle().clone(),
         app.state::<CompileState>(),
         "#let : not valid".into(),
+        None,
         None,
     ));
     match errors {
@@ -231,6 +262,7 @@ const PNG_BLUE_B64: &str =
 
 #[test]
 fn preview_picks_up_image_rewritten_externally() {
+    let _guard = preview_test_lock();
     let app = mock_app();
 
     // Unique project root per test: the persistent preview world (keyed by
@@ -247,6 +279,7 @@ fn preview_picks_up_image_rewritten_externally() {
             app.state::<CompileState>(),
             source.clone(),
             None,
+            None,
         ));
         result.unwrap_or_else(|e| {
             panic!(
@@ -258,20 +291,96 @@ fn preview_picks_up_image_rewritten_externally() {
 
     std::fs::write(dir.path().join("img.png"), PNG_RED).unwrap();
     let v1 = render();
-    assert!(v1.pages[0].svg.contains(PNG_RED_B64));
+    let p1 = fetch_all_pages(&v1);
+    assert!(p1[0].svg.contains(PNG_RED_B64));
 
     // External rewrite of the image file in place, no invalidation command,
     // same world, same source. The staleness check must re-read the file.
     std::fs::write(dir.path().join("img.png"), PNG_BLUE).unwrap();
     let v2 = render();
-    assert!(v2.pages[0].svg.contains(PNG_BLUE_B64));
-    assert_ne!(v1.pages[0].hash, v2.pages[0].hash);
+    let p2 = fetch_all_pages(&v2);
+    assert!(p2[0].svg.contains(PNG_BLUE_B64));
+    assert_ne!(p1[0].hash, p2[0].hash);
 
     // Third compile with nothing changed: hash stays stable (memoization
-    // reuses the page, no spurious re-render), and no pages are re-sent.
+    // reuses the page, no spurious re-render).
     let v3 = render();
-    assert!(v3.pages.is_empty());
     assert_eq!(v2.page_hashes[0], v3.page_hashes[0]);
+
+    // A page requested with the hash of a superseded layout is not served.
+    let stale: Vec<crate::commands::preview::PageRequest> = vec![
+        serde_json::from_value(serde_json::json!({ "index": 0, "hash": v1.page_hashes[0] }))
+            .unwrap(),
+    ];
+    assert!(
+        tauri::async_runtime::block_on(crate::commands::preview::preview_pages(stale)).is_empty()
+    );
+}
+
+#[test]
+fn compile_root_without_project_is_the_app_data_dir() {
+    let app = mock_app();
+    let handle = app.handle();
+
+    // No project was opened: the Rust anchor is empty, so the compile root
+    // must not be the process current directory (or the user's home).
+    assert_eq!(crate::commands::fs::anchored_project_root(handle), None);
+
+    let root = crate::commands::project_paths::compile_root(handle);
+    let app_data = handle
+        .path()
+        .app_data_dir()
+        .expect("the test environment must resolve the app data dir");
+    assert_eq!(
+        root, app_data,
+        "without a project the compile root must be the app data dir"
+    );
+    assert_ne!(
+        root,
+        std::env::current_dir().unwrap(),
+        "the compile root must never fall back to the process current directory"
+    );
+    assert!(
+        root.is_dir(),
+        "compile_root must create the app data dir if needed"
+    );
+}
+
+#[test]
+fn preview_without_project_compiles_with_the_app_data_dir_root() {
+    let _guard = preview_test_lock();
+    let app = mock_app();
+    let handle = app.handle().clone();
+
+    assert_eq!(crate::commands::fs::anchored_project_root(&handle), None);
+
+    // "Hello world" needs no project files, but the preview must still compile
+    // when no project is anchored: render_preview roots the world at the app
+    // data dir instead of the process cwd.
+    let result = tauri::async_runtime::block_on(crate::commands::preview::render_preview(
+        handle.clone(),
+        app.state::<CompileState>(),
+        "Hello world".into(),
+        None,
+        None,
+    ));
+    let preview = result.unwrap_or_else(|e| {
+        panic!(
+            "preview without a project must compile: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    let pages = fetch_all_pages(&preview);
+    assert!(!pages.is_empty());
+    assert!(pages[0].svg.starts_with("<svg"));
+
+    // And the root used for that compile is the app data dir, not the cwd.
+    let root = crate::commands::project_paths::compile_root(&handle);
+    let app_data = handle
+        .path()
+        .app_data_dir()
+        .expect("the test environment must resolve the app data dir");
+    assert_eq!(root, app_data);
 }
 
 // ---------------------------------------------------------------
@@ -400,6 +509,48 @@ fn granted_folder_accepts_nested_paths_only() {
     assert!(crate::commands::fs::is_granted(&picked));
     assert!(crate::commands::fs::is_granted(&picked.join("sub")));
     assert!(!crate::commands::fs::is_granted(&other));
+}
+
+// `activate_project` is the only command that moves the Rust anchor. It must
+// refuse a folder the user never picked and, on success, record it as
+// picker-granted so "recent projects" still open after a restart.
+#[test]
+fn activate_project_anchors_only_picker_granted_folders() {
+    let app = mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+
+    // Not picked through a dialog: refused, and the anchor stays empty.
+    let refused = tauri::async_runtime::block_on(crate::commands::fs::activate_project(
+        app.handle().clone(),
+        app.state::<HistoryDbState>(),
+        project_path.clone(),
+    ));
+    assert!(refused.is_err(), "an unpicked folder must not be anchored");
+    assert_eq!(
+        crate::commands::fs::anchored_project_root(app.handle()),
+        None
+    );
+
+    crate::commands::fs::register_granted_path(&project);
+    tauri::async_runtime::block_on(crate::commands::fs::activate_project(
+        app.handle().clone(),
+        app.state::<HistoryDbState>(),
+        project_path.clone(),
+    ))
+    .expect("a picker-granted folder must activate");
+
+    assert_eq!(
+        crate::commands::fs::anchored_project_root(app.handle()),
+        Some(std::fs::canonicalize(&project).unwrap())
+    );
+    assert_eq!(
+        history_db::get_granted_paths(&app.state::<HistoryDbState>().0.lock().unwrap()).unwrap(),
+        vec![project_path],
+        "activation must record the picker grant for the next startup"
+    );
 }
 
 // The FS sandbox must only trust the Rust-anchored project root: a forged invoke cannot widen it by passing its own `project_root`

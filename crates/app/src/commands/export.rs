@@ -1,8 +1,9 @@
 // PDF export commands
 
-use typst_ide_core::compiler::compile_to_pdf;
+use typst_ide_core::compiler::{catch_panic, compile_to_pdf};
 
-use crate::commands::fs::anchored_project_root;
+use crate::commands::project_paths::compile_root;
+use crate::i18n;
 use crate::state::PdfExportPathState;
 use tauri::Manager;
 use tauri::Runtime;
@@ -15,8 +16,8 @@ use tauri::Runtime;
 pub async fn pick_pdf_path(app: tauri::AppHandle) -> Option<String> {
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Enregistrer en PDF")
-            .add_filter("PDF", &["pdf"])
+            .set_title(i18n::t("backend.export.save_pdf_title"))
+            .add_filter(i18n::t("backend.dialog.pdf_filter"), &["pdf"])
             .save_file()
             .map(|p| ensure_pdf_extension(&p.to_string_lossy()))
     })
@@ -73,6 +74,8 @@ mod tests {
 /// Compiles `source` to PDF and writes it to the Rust-anchored export path (set by `pick_pdf_path`).
 /// Neither the destination nor the compile root comes from the frontend: a forged invoke cannot
 /// choose where to write, nor widen the read sandbox (the invoke arguments are not consulted).
+/// The root matches the preview's (`compile_root`): the anchored project when one is open,
+/// otherwise the app data directory instead of the process current directory.
 #[tauri::command]
 pub async fn export_pdf<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
@@ -83,14 +86,15 @@ pub async fn export_pdf<R: Runtime + 'static>(
         let anchor = state
             .0
             .lock()
-            .map_err(|_| "Export state poisoned".to_string())?;
-        anchor.clone().ok_or_else(|| {
-            "Aucune destination d'export : utilisez « Exporter le PDF sous… »".to_string()
-        })?
+            .map_err(|_| i18n::t("backend.export.state_poisoned"))?;
+        anchor
+            .clone()
+            .ok_or_else(|| i18n::t("backend.export.no_destination"))?
     };
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = compile_to_pdf(root.as_deref(), &source)?;
+        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), &source))
+            .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
         typst_ide_core::fs::write_atomic(dest, &bytes).map_err(|e| e.to_string())
     })
     .await

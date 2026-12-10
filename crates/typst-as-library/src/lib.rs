@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use typst::diag::{eco_format, FileError, FileResult, PackageError, PackageResult};
 use typst::foundations::{Bytes, Datetime};
-use typst::syntax::package::PackageSpec;
+use typst::syntax::package::{PackageSpec, PackageVersion};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -28,6 +29,51 @@ fn get_fonts() -> Arc<FontStore> {
         .clone()
 }
 
+/// End-to-end timeout for a single package download: from the DNS lookup up to
+/// the last byte of the response body (ureq's `timeout_global`).
+///
+/// Without a bounded timeout, a stalled connection blocks the thread inside
+/// `file()`; preview, PDF export and click-to-jump all wait for that lock and
+/// the whole app freezes indefinitely.
+const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The namespace served by Typst Universe, the only one that can be downloaded.
+/// Every other namespace (notably `local`) has to be installed on disk.
+const PREVIEW_NAMESPACE: &str = "preview";
+
+/// Serializes package downloads across the whole process, so that concurrent
+/// compilations don't download and unpack the same package twice.
+///
+/// Held only inside `download_package`, i.e. only for the network round-trip
+/// and the extraction, never during compilation. A poisoned lock (a panicking
+/// download) is recovered instead of being propagated to unrelated threads.
+static PACKAGE_DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Sequence number that makes temporary package directories unique within a
+/// process (combined with the process id, see [`TempPackageDir`]).
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Typst's standard package cache directory (`~/.cache/typst/packages` on
+/// Linux), shared with the Typst CLI and `typst-kit`, so already downloaded
+/// packages are reused instead of being fetched again.
+///
+/// Flatpak apps get their cache root from `$CACHE_DIRECTORY`; elsewhere the
+/// user's own cache is preferred over the world-writable temp directory.
+fn package_cache_dir() -> PathBuf {
+    std::env::var_os("CACHE_DIRECTORY")
+        .map(PathBuf::from)
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("typst")
+        .join("packages")
+}
+
+/// Typst's standard package data directory (`~/.local/share/typst/packages` on
+/// Linux), where manually installed packages (including `@local/...`) live.
+fn package_data_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("typst").join("packages"))
+}
+
 /// Main interface that determines the environment for Typst.
 pub struct TypstWrapperWorld {
     /// Root path to which files will be resolved.
@@ -45,14 +91,27 @@ pub struct TypstWrapperWorld {
     /// Map of all known files.
     files: Arc<Mutex<HashMap<FileId, FileEntry>>>,
 
-    /// Cache directory (e.g. where packages are downloaded to).
-    cache_directory: PathBuf,
+    /// Package cache directory in Typst's standard layout (e.g.
+    /// `~/.cache/typst/packages`), where packages are downloaded to.
+    package_cache: PathBuf,
+
+    /// Package data directory in Typst's standard layout (e.g.
+    /// `~/.local/share/typst/packages`), where manually installed packages
+    /// (including `@local/...`) live. `None` if the platform has no data dir.
+    package_data: Option<PathBuf>,
 
     /// http agent to download packages.
     http: ureq::Agent,
 
     /// Datetime.
     time: time::OffsetDateTime,
+
+    /// Compilation generation, bumped by [`Self::begin_compile`] (and thus by
+    /// [`Self::reset_source`]) before every compilation. A cached file is
+    /// checked against the disk at most once per generation: comemo queries
+    /// `file()`/`source()` many times during one compilation, and each query
+    /// used to `stat` + open + read the file.
+    generation: u64,
 }
 
 impl TypstWrapperWorld {
@@ -66,17 +125,24 @@ impl TypstWrapperWorld {
             font_store: font_store.clone(),
             source: Source::detached(source),
             time: time::OffsetDateTime::now_utc(),
-            // Flatpak honors CACHE_DIRECTORY; elsewhere prefer the user's own cache (~/.cache/typst-ide) over world-writable /tmp.
-            cache_directory: std::env::var_os("CACHE_DIRECTORY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    dirs::cache_dir()
-                        .map(|dir| dir.join("typst-ide"))
-                        .unwrap_or_else(std::env::temp_dir)
-                }),
-            http: ureq::Agent::new_with_defaults(),
+            package_cache: package_cache_dir(),
+            package_data: package_data_dir(),
+            // A bounded global timeout keeps a stalled download from freezing
+            // the app (see `PACKAGE_DOWNLOAD_TIMEOUT`).
+            http: ureq::Agent::new_with_config(
+                ureq::Agent::config_builder()
+                    .timeout_global(Some(PACKAGE_DOWNLOAD_TIMEOUT))
+                    .build(),
+            ),
             files: Arc::new(Mutex::new(HashMap::new())),
+            generation: 0,
         }
+    }
+
+    /// Starts a new compilation: cached files will be checked against the disk
+    /// again (once each) the next time Typst asks for them.
+    pub fn begin_compile(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Replaces the main source content, keeping all other state (file cache, fonts, etc.).
@@ -89,6 +155,7 @@ impl TypstWrapperWorld {
     pub fn reset_source(&mut self, content: &str) {
         self.source.replace(content);
         self.time = time::OffsetDateTime::now_utc();
+        self.begin_compile();
     }
 
     /// Resets the file cache (imported files).
@@ -115,13 +182,21 @@ impl TypstWrapperWorld {
 #[derive(Clone, Debug)]
 struct FileEntry {
     bytes: Bytes,
+    /// Parsed source, kept across compilations so an unchanged imported or
+    /// included `.typ` file is not re-parsed (and re-hashed) on every keystroke.
     source: Option<Source>,
+    /// The bytes were re-read from disk since `source` was parsed: the next
+    /// `source()` call updates it in place with `Source::replace`, which
+    /// reparses incrementally and keeps the `FileId` stable for comemo.
+    source_stale: bool,
     /// `(len, mtime, edge sample hash)` of the file when it was read from disk.
     /// Used to detect files modified externally (scripts, other editors) while
     /// they are cached, so the persistent world never serves stale content.
     /// The sample hash matters on filesystems with coarse mtime resolution,
     /// where a same-length rewrite can keep `(len, mtime)` identical.
     fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+    /// Generation in which the entry was last validated against the disk.
+    checked: u64,
 }
 
 /// Size of the content edges hashed into the fingerprint (first and last
@@ -162,26 +237,51 @@ fn sample_from_file(path: &Path, len: u64) -> std::io::Result<u64> {
 impl FileEntry {
     fn new(
         bytes: Vec<u8>,
-        source: Option<Source>,
         fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+        checked: u64,
     ) -> Self {
         Self {
             bytes: Bytes::new(bytes),
-            source,
+            source: None,
+            source_stale: false,
             fingerprint,
+            checked,
         }
     }
 
+    /// Replaces the bytes after a re-read from disk. The parsed source is kept
+    /// (marked stale) so it can be updated incrementally.
+    fn refresh(
+        &mut self,
+        bytes: Vec<u8>,
+        fingerprint: Option<(u64, Option<SystemTime>, u64)>,
+        checked: u64,
+    ) {
+        self.bytes = Bytes::new(bytes);
+        self.fingerprint = fingerprint;
+        self.checked = checked;
+        self.source_stale = self.source.is_some();
+    }
+
     fn source(&mut self, id: FileId) -> FileResult<Source> {
-        let source = if let Some(source) = &self.source {
-            source
-        } else {
-            let contents = std::str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
-            let contents = contents.trim_start_matches('\u{feff}');
-            let source = Source::new(id, contents.into());
-            self.source.insert(source)
+        let fresh = match &self.source {
+            Some(_) if !self.source_stale => None,
+            _ => {
+                let contents =
+                    std::str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
+                Some(contents.trim_start_matches('\u{feff}').to_owned())
+            }
         };
-        Ok(source.clone())
+        if let Some(text) = fresh {
+            match &mut self.source {
+                Some(source) => {
+                    source.replace(&text);
+                }
+                None => self.source = Some(Source::new(id, text)),
+            }
+            self.source_stale = false;
+        }
+        Ok(self.source.clone().expect("source was just set"))
     }
 
     /// Whether the cached bytes still match the current on-disk state.
@@ -206,63 +306,143 @@ impl FileEntry {
 }
 
 impl TypstWrapperWorld {
-    /// Helper to handle file requests.
-    ///
-    /// Requests will be either in packages or a local file.
-    ///
-    /// Cached entries are served only while a `stat` of the file (size + mtime)
-    /// matches the fingerprint captured at read time AND its edge sample hash
-    /// (first and last 4 KB) is unchanged, the belt against coarse-mtime
-    /// filesystems (see `is_current`). Files rewritten on disk (e.g. an image
-    /// regenerated by an external script) are re-read here, so callers never
-    /// see stale bytes from the persistent world.
-    fn file(&self, id: FileId) -> FileResult<FileEntry> {
-        let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
-        let path = match id.root() {
+    /// Resolves the on-disk path of a file id. For packages this may download
+    /// and unpack the package, so it must be called without holding the
+    /// `files` lock (holding it across network I/O would freeze preview, PDF
+    /// export and click-to-jump, which all wait on that lock).
+    fn resolve_path(&self, id: FileId) -> FileResult<PathBuf> {
+        match id.root() {
             typst::syntax::VirtualRoot::Package(package) => {
-                // Fetching file from package
+                // Fetching file from package (may download it on first use).
                 let package_dir = self.download_package(package)?;
                 id.vpath()
                     .realize(&package_dir)
-                    .map_err(|_| FileError::AccessDenied)?
+                    .map_err(|_| FileError::AccessDenied)
             }
-            typst::syntax::VirtualRoot::Project => {
-                // Fetching file from disk
-                id.vpath()
-                    .realize(&self.root)
-                    .map_err(|_| FileError::AccessDenied)?
-            }
-        };
-
-        if let Some(entry) = files.get(&id) {
-            if entry.is_current(&path) {
-                return Ok(entry.clone());
-            }
+            typst::syntax::VirtualRoot::Project => id
+                .vpath()
+                .realize(&self.root)
+                .map_err(|_| FileError::AccessDenied),
         }
-        // Stale entry (or file deleted on disk): drop the cache hit and re-read.
-        files.remove(&id);
-
-        let content = std::fs::read(&path).map_err(|error| FileError::from_io(error, &path))?;
-        let fingerprint = std::fs::metadata(&path)
-            .map(|meta| {
-                (
-                    meta.len(),
-                    meta.modified().ok(),
-                    sample_from_bytes(&content),
-                )
-            })
-            .ok();
-        Ok(files
-            .entry(id)
-            .or_insert(FileEntry::new(content, None, fingerprint))
-            .clone())
     }
 
-    /// Downloads the package and returns the system path of the unpacked package.
+    /// Runs `f` on the up-to-date cache entry of `id`, reading the file from
+    /// disk when it is not cached or changed on disk.
+    ///
+    /// A cached entry is validated against the disk at most once per
+    /// compilation (see `generation`): a `stat` of the file (size + mtime)
+    /// must match the fingerprint captured at read time AND its edge sample
+    /// hash (first and last 4 KB) must be unchanged, the belt against
+    /// coarse-mtime filesystems (see `is_current`). Files rewritten on disk
+    /// (e.g. an image regenerated by an external script) are re-read on the
+    /// next compilation, so callers never see stale bytes from the persistent
+    /// world, while one compilation sees a consistent snapshot without
+    /// repeating the I/O for every comemo query.
+    fn with_entry<T>(
+        &self,
+        id: FileId,
+        f: impl FnOnce(&mut FileEntry) -> FileResult<T>,
+    ) -> FileResult<T> {
+        let path = self.resolve_path(id)?;
+        let generation = self.generation;
+        let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
+
+        let fresh = match files.get_mut(&id) {
+            Some(entry) if entry.checked == generation => true,
+            Some(entry) if entry.is_current(&path) => {
+                entry.checked = generation;
+                true
+            }
+            _ => false,
+        };
+
+        if !fresh {
+            let content = match std::fs::read(&path) {
+                Ok(content) => content,
+                Err(error) => {
+                    // Deleted (or unreadable) on disk: never serve the cache.
+                    files.remove(&id);
+                    return Err(FileError::from_io(error, &path));
+                }
+            };
+            let fingerprint = std::fs::metadata(&path)
+                .map(|meta| {
+                    (
+                        meta.len(),
+                        meta.modified().ok(),
+                        sample_from_bytes(&content),
+                    )
+                })
+                .ok();
+            match files.get_mut(&id) {
+                Some(entry) => entry.refresh(content, fingerprint, generation),
+                None => {
+                    files.insert(id, FileEntry::new(content, fingerprint, generation));
+                }
+            }
+        }
+
+        f(files
+            .get_mut(&id)
+            .expect("entry was just validated or inserted"))
+    }
+
+    /// Bytes of a project or package file (see [`Self::with_entry`]).
+    fn file_bytes(&self, id: FileId) -> FileResult<Bytes> {
+        self.with_entry(id, |entry| Ok(entry.bytes.clone()))
+    }
+
+    /// Parsed source of a project or package file, cached in the entry.
+    fn file_source(&self, id: FileId) -> FileResult<Source> {
+        self.with_entry(id, |entry| entry.source(id))
+    }
+
+    /// Locates the package on disk and returns the system path of the unpacked
+    /// package, downloading it from Typst Universe if it is a `preview` package
+    /// that is not available locally yet.
+    ///
+    /// Resolution order follows the Typst CLI / `typst-kit`: the package data
+    /// directory (manually installed packages, including `@local/...`), then the
+    /// package cache directory (packages fetched earlier by us or by Typst
+    /// itself), then the network for `preview` packages only.
     fn download_package(&self, package: &PackageSpec) -> PackageResult<PathBuf> {
         let package_subdir = format!("{}/{}/{}", package.namespace, package.name, package.version);
-        let path = self.cache_directory.join(package_subdir);
 
+        // (a) Manually installed package: `@local/...` and other namespaces live
+        // in the data directory, next to an installed Typst's own packages.
+        if let Some(data_dir) = &self.package_data {
+            let path = data_dir.join(&package_subdir);
+            if is_installed(&path) {
+                return Ok(path);
+            }
+        }
+
+        // (b) Already downloaded, either by us (`.ok` marker) or by the Typst
+        // CLI, which writes no marker but always extracts a `typst.toml`.
+        let path = self.package_cache.join(&package_subdir);
+        if is_cached(&path) {
+            return Ok(path);
+        }
+
+        // (c) Only Typst Universe serves packages over the network; any other
+        // namespace (e.g. `local`) has to be installed in the data directory.
+        // Asking the network for it would only stall or 404.
+        if package.namespace != PREVIEW_NAMESPACE {
+            return Err(PackageError::NotFound(package.clone()));
+        }
+
+        // (d) Download it into the cache directory.
+        //
+        // Downloads are serialized process-wide so that two concurrent compiles
+        // don't unpack the same package twice. The lock covers only the network
+        // round-trip and the extraction, never compilation, and a poisoned lock
+        // (a panicking download) is recovered rather than propagated.
+        let _download_guard = PACKAGE_DOWNLOAD_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // Double-checked: another thread may have finished the same download
+        // while this one was waiting for the lock.
         if is_cached(&path) {
             return Ok(path);
         }
@@ -295,45 +475,67 @@ impl TypstWrapperWorld {
             .into_body()
             .read_to_vec()
             .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
-        // ???? ça a été changé du coup, possible que ça fonctionne plus
-        /*
-        avant:
-        response
-            .into_reader()
-            .read_to_end(&mut compressed_archives)
-            .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
-         */
 
         let raw_archive = zune_inflate::DeflateDecoder::new(&compressed_archive)
             .decode_gzip()
             .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
 
-        // Ensure the cache root exists so the package directory can be created.
-        std::fs::create_dir_all(&self.cache_directory)
+        self.install_archive(package, &raw_archive)
+    }
+
+    /// Unpacks a downloaded archive into the package cache and returns the path
+    /// of the unpacked package.
+    ///
+    /// The archive is extracted into a unique temporary directory next to its
+    /// final destination and only then atomically renamed into place, so neither
+    /// a killed process nor a concurrently running Typst CLI can ever observe a
+    /// half-extracted package directory. This matters because `is_cached` trusts
+    /// any directory that already contains a `typst.toml`, which a partial
+    /// extraction may well have written before dying.
+    fn install_archive(&self, package: &PackageSpec, raw_archive: &[u8]) -> PackageResult<PathBuf> {
+        let package_subdir = format!("{}/{}/{}", package.namespace, package.name, package.version);
+        let path = self.package_cache.join(&package_subdir);
+        let parent = path.parent().ok_or_else(|| {
+            PackageError::Other(Some(eco_format!("invalid package path {}", path.display())))
+        })?;
+
+        // The temporary directory must live on the same mount point as its final
+        // destination, otherwise the rename below is not atomic.
+        std::fs::create_dir_all(parent)
             .map_err(|error| PackageError::Other(Some(eco_format!("{error}"))))?;
 
-        // Ne pas laisser de dépendances à moitié existantes, l'erreur est
-        // propagée puisque la décompression complète dépend de ce nettoyage.
-        // On a first download the package directory does not exist yet.
-        if path.exists() {
+        // Removed on drop (unless it was renamed away), so no early return below
+        // can leave a half-extracted directory behind.
+        let temp_dir = TempPackageDir::create(parent, &package.version)
+            .map_err(|error| PackageError::Other(Some(eco_format!("{error}"))))?;
+
+        let mut archive = tar::Archive::new(raw_archive);
+        archive
+            .unpack(temp_dir.path())
+            .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
+
+        // Only a complete extraction is marked as ok; the marker travels with the
+        // directory through the rename, so `is_cached` still accepts it.
+        std::fs::write(temp_dir.path().join(".ok"), b"")
+            .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
+
+        // A leftover directory that `is_cached` rejects (half-extracted by an
+        // older version, or corrupted) must not make the rename fail: nothing
+        // trusts it, so it is replaced. A valid package is never removed here.
+        if path.exists() && !is_cached(&path) {
             std::fs::remove_dir_all(&path)
                 .map_err(|error| PackageError::Other(Some(eco_format!("{error}"))))?;
         }
 
-        let mut archive = tar::Archive::new(raw_archive.as_slice());
-        archive.unpack(&path).map_err(|error| {
-            if path.exists() {
-                if let Err(cleanup) = std::fs::remove_dir_all(&path) {
-                    eprintln!("failed to clear {}: {cleanup}", path.display());
-                }
-            }
-            PackageError::MalformedArchive(Some(eco_format!("{error}")))
-        })?;
-
-        std::fs::write(path.join(".ok"), b"")
-            .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
-
-        Ok(path)
+        // Atomically publish the finished package. If the rename fails, dropping
+        // the guard removes our copy.
+        match std::fs::rename(temp_dir.path(), &path) {
+            Ok(()) => Ok(path),
+            // Another process (e.g. the Typst CLI) installed the same package
+            // first: keep its copy, drop ours.
+            Err(_) if is_cached(&path) => Ok(path),
+            Err(error) => Err(PackageError::Other(Some(eco_format!("{error}")))),
+        }
     }
 }
 
@@ -367,13 +569,13 @@ impl typst::World for TypstWrapperWorld {
         if id == self.source.id() {
             Ok(self.source.clone())
         } else {
-            self.file(id)?.source(id)
+            self.file_source(id)
         }
     }
 
     /// Accessing a specified file (non-file).
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        self.file(id).map(|file| file.bytes.clone())
+        self.file_bytes(id)
     }
 
     /// Accessing a specified font per index of font book.
@@ -411,10 +613,69 @@ fn http_successful(status: u16) -> bool {
     status / 100 == 2
 }
 
-/// A package directory is only trusted if it carries the `.ok` marker, which is written after a successful
-/// extraction, pre-existing or half-extracted directories are re-downloaded instead of trusted.
+/// Whether a package directory in the cache is complete and can be trusted.
+///
+/// Our own downloads carry the `.ok` marker, which is written only after a
+/// successful extraction. Packages downloaded by the Typst CLI / `typst-kit`
+/// have no such marker, but always contain a `typst.toml` manifest, so that is
+/// accepted too. Bare, pre-existing or half-extracted directories are still
+/// re-downloaded instead of trusted.
 fn is_cached(path: &Path) -> bool {
-    path.join(".ok").exists()
+    path.join(".ok").is_file() || is_installed(path)
+}
+
+/// Whether the directory holds an installed package, i.e. a `typst.toml`
+/// manifest file. This is the only validity check used for the package data
+/// directory (manually installed packages have no `.ok` marker).
+fn is_installed(path: &Path) -> bool {
+    path.join("typst.toml").is_file()
+}
+
+/// A unique temporary directory inside the package cache, in which an archive is
+/// unpacked before being atomically renamed into place.
+///
+/// The directory is removed on drop unless it was renamed away, so a failed
+/// download can never leave a half-extracted package behind. Its name carries
+/// the process id and a process-wide sequence number, so concurrent downloads
+/// and leftovers from a killed process never collide (a leftover is skipped,
+/// never reused).
+struct TempPackageDir(PathBuf);
+
+impl TempPackageDir {
+    /// Creates `<parent>/.<version>.<pid>.<seq>.tmp`.
+    fn create(parent: &Path, version: &PackageVersion) -> std::io::Result<Self> {
+        for _ in 0..64 {
+            let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".{version}.{}.{seq}.tmp", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                // A leftover from a killed process or a concurrent download: take
+                // the next sequence number instead of reusing a dirty directory.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not create a unique temporary package directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPackageDir {
+    fn drop(&mut self) {
+        // After a successful install the directory was renamed away, so there is
+        // nothing left to remove.
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("failed to clear {}: {error}", self.0.display());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -423,15 +684,38 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::tempdir;
     use typst::syntax::{RootedPath, VirtualPath, VirtualRoot};
+    use typst::World;
 
     fn project_file_id(rel: &str) -> FileId {
         RootedPath::new(VirtualRoot::Project, VirtualPath::new(rel).unwrap()).intern()
     }
 
+    /// A world whose package directories point into `dir`, so no test ever
+    /// reads (or downloads into) the real `~/.cache/typst` or `~/.local/share/typst`.
+    fn world_with_package_dirs(
+        dir: &std::path::Path,
+        package_cache: &std::path::Path,
+        package_data: Option<&std::path::Path>,
+    ) -> TypstWrapperWorld {
+        let mut world = TypstWrapperWorld::new(dir.to_string_lossy().to_string(), "= test".into());
+        world.package_cache = package_cache.to_path_buf();
+        world.package_data = package_data.map(Path::to_path_buf);
+        world
+    }
+
+    /// A hermetic world plus the package cache/data directories it uses.
+    fn package_world(dir: &std::path::Path) -> (TypstWrapperWorld, PathBuf, PathBuf) {
+        let cache = dir.join("cache").join("typst").join("packages");
+        let data = dir.join("data").join("typst").join("packages");
+        let world = world_with_package_dirs(dir, &cache, Some(&data));
+        (world, cache, data)
+    }
+
     fn test_world(dir: &std::path::Path) -> (TypstWrapperWorld, PathBuf) {
-        let world = TypstWrapperWorld::new(
-            dir.to_string_lossy().to_string(),
-            "#image(\"img.png\")".into(),
+        let world = world_with_package_dirs(
+            dir,
+            &dir.join("cache").join("typst").join("packages"),
+            Some(&dir.join("data").join("typst").join("packages")),
         );
         (world, dir.join("img.png"))
     }
@@ -439,21 +723,23 @@ mod tests {
     #[test]
     fn file_entries_are_re_read_when_disk_content_changes() {
         let dir = tempdir().unwrap();
-        let (world, img_path) = test_world(dir.path());
+        let (mut world, img_path) = test_world(dir.path());
         std::fs::write(&img_path, b"v1").unwrap();
         let id = project_file_id("img.png");
 
         let first = world.file(id).unwrap();
-        assert_eq!(&first.bytes[..], b"v1");
+        assert_eq!(&first[..], b"v1");
 
         // External rewrite, e.g. a script regenerating the image in place.
         // Use a different length so the (len, mtime) fingerprint always changes
         // even on filesystems with coarse mtime resolution (CI, tmpfs, NFS).
         std::fs::write(&img_path, b"version-2").unwrap();
 
-        // Same world, cache NOT reset: the staleness check must re-read it.
+        // Same world, cache NOT reset: the staleness check of the next
+        // compilation must re-read it.
+        world.begin_compile();
         let second = world.file(id).unwrap();
-        assert_eq!(&second.bytes[..], b"version-2");
+        assert_eq!(&second[..], b"version-2");
     }
 
     #[test]
@@ -465,18 +751,57 @@ mod tests {
 
         let first = world.file(id).unwrap();
         let second = world.file(id).unwrap();
-        assert_eq!(&first.bytes[..], &second.bytes[..]);
+        assert_eq!(&first[..], &second[..]);
+    }
+
+    #[test]
+    fn disk_is_checked_once_per_compilation() {
+        let dir = tempdir().unwrap();
+        let (mut world, img_path) = test_world(dir.path());
+        std::fs::write(&img_path, b"v1").unwrap();
+        let id = project_file_id("img.png");
+        assert_eq!(&world.file(id).unwrap()[..], b"v1");
+
+        // Within one compilation the snapshot stays consistent: no further
+        // disk access, even though the file changed meanwhile.
+        std::fs::write(&img_path, b"version-2").unwrap();
+        assert_eq!(&world.file(id).unwrap()[..], b"v1");
+
+        world.begin_compile();
+        assert_eq!(&world.file(id).unwrap()[..], b"version-2");
+    }
+
+    #[test]
+    fn imported_sources_are_parsed_once_and_updated_in_place() {
+        let dir = tempdir().unwrap();
+        let (mut world, _) = test_world(dir.path());
+        let path = dir.path().join("chapter.typ");
+        std::fs::write(&path, "= One").unwrap();
+        let id = project_file_id("chapter.typ");
+
+        let first = world.source(id).unwrap();
+        world.begin_compile();
+        let second = world.source(id).unwrap();
+        // Same parsed tree (Arc), not a fresh parse.
+        assert!(std::ptr::eq(first.root(), second.root()));
+
+        std::fs::write(&path, "= Two, longer").unwrap();
+        world.begin_compile();
+        let third = world.source(id).unwrap();
+        assert_eq!(third.text(), "= Two, longer");
+        assert_eq!(third.id(), id);
     }
 
     #[test]
     fn deleted_files_are_not_served_from_cache() {
         let dir = tempdir().unwrap();
-        let (world, img_path) = test_world(dir.path());
+        let (mut world, img_path) = test_world(dir.path());
         std::fs::write(&img_path, b"content").unwrap();
         let id = project_file_id("img.png");
         assert!(world.file(id).is_ok());
 
         std::fs::remove_file(&img_path).unwrap();
+        world.begin_compile();
         assert!(
             world.file(id).is_err(),
             "a file deleted on disk must not be served from the cache"
@@ -496,6 +821,326 @@ mod tests {
 
         std::fs::write(path.join(".ok"), b"").unwrap();
         assert!(is_cached(&path));
+    }
+
+    #[test]
+    fn package_dir_with_typst_toml_is_trusted_without_ok_marker() {
+        // The Typst CLI / typst-kit write no `.ok` marker, but a complete package
+        // always contains a `typst.toml` manifest, so such a directory is reused.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("package");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("typst.toml"), b"[package]\nname = \"p\"\n").unwrap();
+
+        assert!(!path.join(".ok").exists());
+        assert!(
+            is_cached(&path),
+            "a Typst-downloaded package must be reused"
+        );
+        assert!(is_installed(&path));
+    }
+
+    #[test]
+    fn package_in_data_dir_is_used_without_network() {
+        let dir = tempdir().unwrap();
+        let (world, cache, data) = package_world(dir.path());
+        let spec: PackageSpec = "@local/mypkg:1.0.0".parse().unwrap();
+        let package_dir = data.join("local").join("mypkg").join("1.0.0");
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(
+            package_dir.join("typst.toml"),
+            b"[package]\nname = \"mypkg\"\n",
+        )
+        .unwrap();
+
+        let found = world.download_package(&spec).unwrap();
+        assert_eq!(found, package_dir);
+        assert!(
+            !cache.exists(),
+            "a package from the data directory must not touch the cache or the network"
+        );
+    }
+
+    #[test]
+    fn preview_package_in_cache_without_ok_marker_is_reused() {
+        let dir = tempdir().unwrap();
+        let (world, cache, data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/cetz:0.3.4".parse().unwrap();
+        let package_dir = cache.join("preview").join("cetz").join("0.3.4");
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(
+            package_dir.join("typst.toml"),
+            b"[package]\nname = \"cetz\"\n",
+        )
+        .unwrap();
+
+        let found = world.download_package(&spec).unwrap();
+        assert_eq!(found, package_dir);
+        assert!(
+            !package_dir.join(".ok").exists(),
+            "reusing a package must not invent the `.ok` marker"
+        );
+        assert!(
+            !data.exists(),
+            "a cached package is not copied into the data directory"
+        );
+    }
+
+    #[test]
+    fn absent_non_preview_package_is_not_found_without_network() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@local/absent:0.1.0".parse().unwrap();
+
+        match world.download_package(&spec) {
+            Err(PackageError::NotFound(missing)) => assert_eq!(missing, spec),
+            other => panic!("expected PackageError::NotFound, got {other:?}"),
+        }
+        assert!(
+            !cache.exists(),
+            "a missing `local` package must not create a cache entry or hit the network"
+        );
+    }
+
+    #[test]
+    fn http_agent_has_a_bounded_global_timeout() {
+        let dir = tempdir().unwrap();
+        let (world, _, _) = package_world(dir.path());
+        assert_eq!(
+            world.http.config().timeouts().global,
+            Some(PACKAGE_DOWNLOAD_TIMEOUT),
+            "a stalled package download must time out instead of freezing the app"
+        );
+    }
+
+    #[test]
+    fn package_dirs_use_the_typst_standard_layout() {
+        let suffix = Path::new("typst").join("packages");
+        assert!(package_cache_dir().ends_with(&suffix));
+        if let Some(data) = package_data_dir() {
+            assert!(data.ends_with(&suffix));
+        }
+    }
+
+    #[test]
+    fn package_download_lock_recovers_from_poisoning() {
+        // A panicking download poisons the process-wide lock; later downloads must
+        // still run instead of propagating the poison to unrelated compilations.
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = PACKAGE_DOWNLOAD_LOCK.lock().unwrap();
+            panic!("poison the download lock");
+        });
+        assert!(PACKAGE_DOWNLOAD_LOCK.is_poisoned());
+        let _guard = PACKAGE_DOWNLOAD_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+
+    /// Builds an in-memory (uncompressed) tar archive laid out like a Typst
+    /// Universe package tarball: the package contents at the archive root.
+    fn test_archive(version: &str) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, content) in [
+            (
+                "typst.toml",
+                format!("[package]\nname = \"mypkg\"\nversion = \"{version}\"\n"),
+            ),
+            ("lib.typ", "#let hello = 1\n".to_string()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, content.as_bytes())
+                .unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    /// Names of the entries in `parent` (empty if the directory does not exist).
+    fn entries(parent: &Path) -> Vec<String> {
+        std::fs::read_dir(parent)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn install_archive_extracts_atomically_and_leaves_no_temp_dir() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/mypkg:1.0.0".parse().unwrap();
+
+        let installed = world
+            .install_archive(&spec, &test_archive("1.0.0"))
+            .unwrap();
+
+        assert_eq!(installed, cache.join("preview").join("mypkg").join("1.0.0"));
+        assert_eq!(
+            std::fs::read(installed.join("lib.typ")).unwrap(),
+            b"#let hello = 1\n"
+        );
+        assert!(
+            installed.join(".ok").is_file(),
+            "our own downloads must keep writing the marker"
+        );
+        assert!(is_cached(&installed));
+        assert_eq!(
+            entries(installed.parent().unwrap()),
+            vec!["1.0.0".to_string()],
+            "no temporary directory may survive a successful install"
+        );
+        // The installed package is then served from the cache, without network.
+        assert_eq!(world.download_package(&spec).unwrap(), installed);
+    }
+
+    #[test]
+    fn install_archive_replaces_an_untrusted_package_dir() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/stale:1.0.0".parse().unwrap();
+        let package_dir = cache.join("preview").join("stale").join("1.0.0");
+        // Half-extracted leftover from an older version: no `typst.toml`, no `.ok`.
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(package_dir.join("junk.txt"), b"junk").unwrap();
+        assert!(!is_cached(&package_dir));
+
+        let installed = world
+            .install_archive(&spec, &test_archive("1.0.0"))
+            .unwrap();
+
+        assert_eq!(installed, package_dir);
+        assert!(installed.join("typst.toml").is_file());
+        assert!(
+            !installed.join("junk.txt").exists(),
+            "an untrusted directory must be replaced, not merged"
+        );
+    }
+
+    #[test]
+    fn install_archive_keeps_a_concurrently_installed_package() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/raced:1.0.0".parse().unwrap();
+        let package_dir = cache.join("preview").join("raced").join("1.0.0");
+        // Another process (e.g. the Typst CLI) won the race and installed first.
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(
+            package_dir.join("typst.toml"),
+            b"[package]\nname = \"raced\"\n",
+        )
+        .unwrap();
+        std::fs::write(package_dir.join("marker"), b"winner").unwrap();
+
+        let installed = world
+            .install_archive(&spec, &test_archive("1.0.0"))
+            .unwrap();
+
+        assert_eq!(installed, package_dir);
+        assert_eq!(std::fs::read(installed.join("marker")).unwrap(), b"winner");
+        assert!(
+            !installed.join("lib.typ").exists(),
+            "our losing copy must not be merged into theirs"
+        );
+        assert_eq!(
+            entries(package_dir.parent().unwrap()),
+            vec!["1.0.0".to_string()],
+            "our temporary directory must be removed"
+        );
+    }
+
+    #[test]
+    fn failed_install_cleans_up_the_temp_dir() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/broken:0.1.0".parse().unwrap();
+
+        // Corrupt the first header: tar rejects it with a checksum mismatch.
+        let mut broken = test_archive("0.1.0");
+        broken[0] ^= 0xFF;
+
+        let error = world.install_archive(&spec, &broken).unwrap_err();
+        assert!(
+            matches!(error, PackageError::MalformedArchive(_)),
+            "got {error:?}"
+        );
+
+        let package_dir = cache.join("preview").join("broken").join("0.1.0");
+        assert!(
+            !package_dir.exists(),
+            "a failed install must not publish anything"
+        );
+        assert_eq!(
+            entries(package_dir.parent().unwrap()),
+            Vec::<String>::new(),
+            "a failed install must remove its temporary directory"
+        );
+    }
+
+    #[test]
+    fn existing_package_dir_is_reused_without_creating_temp_dirs() {
+        let dir = tempdir().unwrap();
+        let (world, cache, _data) = package_world(dir.path());
+        let spec: PackageSpec = "@preview/mypkg:1.0.0".parse().unwrap();
+        let package_dir = cache.join("preview").join("mypkg").join("1.0.0");
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(
+            package_dir.join("typst.toml"),
+            b"[package]\nname = \"mypkg\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(world.download_package(&spec).unwrap(), package_dir);
+        assert_eq!(
+            entries(package_dir.parent().unwrap()),
+            vec!["1.0.0".to_string()],
+            "an already installed package must not create a temporary directory"
+        );
+    }
+
+    #[test]
+    fn temp_dirs_are_unique_siblings_and_removed_on_drop() {
+        let dir = tempdir().unwrap();
+        let parent = dir.path().join("preview").join("mypkg");
+        std::fs::create_dir_all(&parent).unwrap();
+        let version: PackageVersion = "1.2.3".parse().unwrap();
+
+        let first = TempPackageDir::create(&parent, &version).unwrap();
+        let second = TempPackageDir::create(&parent, &version).unwrap();
+
+        for temp in [first.path(), second.path()] {
+            assert_eq!(temp.parent(), Some(parent.as_path()));
+            let name = temp.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(".1.2.3."), "unexpected temp name {name}");
+            assert!(
+                name.contains(&std::process::id().to_string()),
+                "unexpected temp name {name}"
+            );
+            assert!(name.ends_with(".tmp"), "unexpected temp name {name}");
+            assert!(temp.is_dir());
+        }
+        assert_ne!(
+            first.path(),
+            second.path(),
+            "concurrent downloads must not share a temporary directory"
+        );
+
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        drop(first);
+        drop(second);
+        assert!(
+            !first_path.exists(),
+            "dropping the guard must remove the temp dir"
+        );
+        assert!(
+            !second_path.exists(),
+            "dropping the guard must remove the temp dir"
+        );
     }
 
     #[test]

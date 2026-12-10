@@ -26,8 +26,15 @@ pub fn is_sandboxed() -> bool {
 pub async fn reveal_in_file_manager(dir: &std::path::Path) -> Result<(), String> {
     use std::os::fd::AsFd;
 
-    let handle = std::fs::File::open(dir)
-        .map_err(|e| format!("Impossible d'ouvrir {} : {e}", dir.display()))?;
+    let handle = std::fs::File::open(dir).map_err(|e| {
+        crate::i18n::tf(
+            "backend.portal.open_failed",
+            &[
+                ("path", &dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
     ashpd::desktop::open_uri::OpenDirectoryRequest::default()
         .send(&handle.as_fd())
         .await

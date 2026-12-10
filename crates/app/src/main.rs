@@ -3,6 +3,7 @@
 
 mod app_paths;
 mod commands;
+mod i18n;
 mod portal;
 mod state;
 
@@ -34,17 +35,20 @@ fn init_db_with_dialog(
     init: fn(&str) -> rusqlite::Result<rusqlite::Connection>,
 ) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> {
     let path_str = path.to_str().ok_or_else(|| {
-        format!(
-            "{label} database path is not valid UTF-8: {}",
-            path.display()
+        i18n::tf(
+            "backend.app.db_path_invalid",
+            &[("label", label), ("path", &path.display().to_string())],
         )
     })?;
     init(path_str).map_err(|e| {
-        let message = format!("Failed to initialise {label} database: {e}");
+        let message = i18n::tf(
+            "backend.app.db_init_failed",
+            &[("label", label), ("error", &e.to_string())],
+        );
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Typst IDE")
-            .set_description(&message)
+            .set_title(i18n::t("backend.app.title"))
+            .set_description(message.as_str())
             .show();
         message.into()
     })
@@ -67,22 +71,24 @@ fn main() {
     // the webview data directory) before the `setup` hook, so the legacy
     // directories must be copied here, before the builder starts.
     if let Err(error) = app_paths::migrate_legacy_data() {
-        let message = format!(
-            "Typst IDE could not migrate its data to the new application identifier.\n\n\
-             {error}\n\n\
-             Your old data has not been modified. Fix the problem (disk space, permissions) \
-             and relaunch, or copy the old folders manually (see the release notes)."
-        );
+        let message = i18n::tf("backend.app.migration_failed", &[("error", &error)]);
         eprintln!("{message}");
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Typst IDE")
-            .set_description(&message)
+            .set_title(i18n::t("backend.app.title"))
+            .set_description(message.as_str())
             .show();
         std::process::exit(1);
     }
 
+    // Rendered preview pages reference their images by URL, served below.
+    typst_ide_core::compiler::set_preview_image_base(preview::IMAGE_URL_BASE);
+
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            preview::IMAGE_SCHEME,
+            preview::serve_preview_image,
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
@@ -90,12 +96,54 @@ fn main() {
             std::fs::create_dir_all(&data_dir)?;
 
             let note_db_path = data_dir.join("notes.db");
-            let note_conn = init_db_with_dialog("notes", &note_db_path, notes_db::init_db)?;
-            app.manage(NotesDbState(Mutex::new(note_conn)));
+            let notes_label = i18n::t("backend.app.notes_db_label");
+            let note_conn = init_db_with_dialog(&notes_label, &note_db_path, notes_db::init_db)?;
 
             let history_db_path = data_dir.join("history.db");
+            let history_label = i18n::t("backend.app.history_db_label");
             let history_conn =
-                init_db_with_dialog("history", &history_db_path, history_db::init_db)?;
+                init_db_with_dialog(&history_label, &history_db_path, history_db::init_db)?;
+
+            // Notes used to be linked by a hash of the path string exactly as
+            // the frontend sent it, so the same folder reached through a
+            // trailing slash, a `.` segment or a symlink lost its notes. The
+            // hash now normalizes the path textually; this migration re-links
+            // the notes written by previous versions once per notes database
+            // (`PRAGMA user_version`). Running it on every launch would be
+            // unsafe: the history can change (a folder moved, replaced by a
+            // symlink or reused by another project) and a later run could
+            // attach a project's notes to the wrong project. It needs both
+            // databases, and a failure must never stop the app from starting.
+            match history_db::get_history(&history_conn) {
+                Ok(entries) => {
+                    let history_paths: Vec<String> =
+                        entries.into_iter().map(|entry| entry.path).collect();
+                    match notes_db::migrate_project_ids_once(&note_conn, &history_paths) {
+                        Ok(0) => {}
+                        Ok(updated) => eprintln!(
+                            "Notes: re-linked {updated} note(s) to their normalized project id"
+                        ),
+                        // A failure leaves the completion marker unset: the
+                        // next launch retries instead of silently skipping it.
+                        Err(error) => eprintln!("Notes: project id migration failed: {error}"),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Notes: cannot read the history to migrate project ids: {error}")
+                }
+            }
+
+            app.manage(NotesDbState(Mutex::new(note_conn)));
+
+            // "Recent projects" must keep working after a restart: the FS
+            // sandbox only accepts user-picked paths, so re-grant the paths
+            // stored in the history. `register_granted_path` ignores paths
+            // that cannot be canonicalized (deleted/moved folders), they are
+            // simply not granted and the frontend asks the user to pick them
+            // again.
+            for path in history_db::get_granted_paths(&history_conn).unwrap_or_default() {
+                fs::register_granted_path(std::path::Path::new(&path));
+            }
             app.manage(HistoryDbState(Mutex::new(history_conn)));
 
             app.manage(CompileState::new());
@@ -113,7 +161,7 @@ fn main() {
                     "tutorial",
                     tauri::WebviewUrl::App("tutorial.html".into()),
                 )
-                .title("Typst IDE")
+                .title(i18n::t("backend.app.title"))
                 .inner_size(980.0, 700.0)
                 .min_inner_size(640.0, 480.0)
                 .build();
@@ -142,11 +190,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview::render_preview,
+            preview::preview_pages,
+            preview::preview_jump,
             preview::invalidate_file_cache,
             preview::resolve_preview_click,
             fs::open_folder_dialog,
             fs::create_project,
             fs::open_project,
+            fs::activate_project,
             fs::read_file,
             fs::save_file,
             fs::rename_file,
@@ -162,6 +213,7 @@ fn main() {
             fs::read_image_as_base64,
             fs::save_data_image,
             fs::file_hash,
+            fs::file_stat,
             portal::is_sandboxed,
             db::add_note,
             db::get_all_notes,
@@ -185,6 +237,7 @@ fn main() {
             export::export_pdf,
             misc::set_webview_zoom,
             misc::system_lang,
+            i18n::set_language,
             misc::font_exists,
             misc::suggest_font,
             templates::get_templates_dir,

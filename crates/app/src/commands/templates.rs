@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 use super::fs::validate_name_segment;
+use crate::i18n;
 
 /// Returns the absolute path of the templates root directory, creating it if needed.
 pub(crate) fn templates_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -30,16 +31,16 @@ pub(crate) fn templates_root(app: &tauri::AppHandle) -> Result<PathBuf, String> 
 /// or traversal sequences, and without characters invalid on common file systems.
 pub(crate) fn validate_template_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
-        return Err("Le nom du template est vide.".to_string());
+        return Err(i18n::t("backend.templates.empty_name"));
     }
     if name == "." || name == ".." {
-        return Err("Nom de template invalide.".to_string());
+        return Err(i18n::t("backend.templates.invalid_name"));
     }
     if name
         .chars()
         .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
     {
-        return Err("Le nom du template contient des caractères invalides.".to_string());
+        return Err(i18n::t("backend.templates.invalid_chars"));
     }
     Ok(())
 }
@@ -60,14 +61,14 @@ pub struct TemplateInfo {
 }
 
 /// Returns the absolute path of the templates root folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_templates_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = templates_root(&app)?;
     Ok(dir.to_string_lossy().into_owned())
 }
 
 /// Lists every template in the templates directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_templates(app: tauri::AppHandle) -> Result<Vec<TemplateInfo>, String> {
     let root = templates_root(&app)?;
     let mut out = Vec::new();
@@ -92,7 +93,7 @@ pub fn list_templates(app: tauri::AppHandle) -> Result<Vec<TemplateInfo>, String
 /// Creates a new template directory with `lib.typ` (and optional `test.typ`),
 /// plus the `images/` and `fonts/` subfolders. Optional `images`/`fonts` lists
 /// contain absolute source paths copied into the corresponding subfolders.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_template(
     app: tauri::AppHandle,
     name: String,
@@ -103,7 +104,10 @@ pub fn create_template(
 ) -> Result<(), String> {
     let dir = template_dir(&app, &name)?;
     if dir.exists() {
-        return Err(format!("Un template '{}' existe déjà.", name));
+        return Err(i18n::tf(
+            "backend.templates.already_exists",
+            &[("name", &name)],
+        ));
     }
     std::fs::create_dir_all(dir.join("images")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("fonts")).map_err(|e| e.to_string())?;
@@ -124,11 +128,11 @@ pub struct TemplateContent {
 }
 
 /// Reads the content of `lib.typ` (and `test.typ` if present) for editing.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_template(app: tauri::AppHandle, name: String) -> Result<TemplateContent, String> {
     let dir = template_dir(&app, &name)?;
     if !dir.exists() {
-        return Err(format!("Template '{}' introuvable.", name));
+        return Err(i18n::tf("backend.templates.not_found", &[("name", &name)]));
     }
     let lib_typ = std::fs::read_to_string(dir.join("lib.typ")).map_err(|e| e.to_string())?;
     let test_typ = std::fs::read_to_string(dir.join("test.typ")).ok();
@@ -137,7 +141,7 @@ pub fn read_template(app: tauri::AppHandle, name: String) -> Result<TemplateCont
 
 /// Updates the content of `lib.typ` and `test.typ` of an existing template.
 /// Passing `None` for `test_typ` removes any existing `test.typ`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_template(
     app: tauri::AppHandle,
     name: String,
@@ -146,14 +150,14 @@ pub fn update_template(
 ) -> Result<(), String> {
     let dir = template_dir(&app, &name)?;
     if !dir.exists() {
-        return Err(format!("Template '{}' introuvable.", name));
+        return Err(i18n::tf("backend.templates.not_found", &[("name", &name)]));
     }
     write_template_files(&dir, &lib_typ, test_typ.as_deref())?;
     Ok(())
 }
 
 /// Renames a template directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_template(
     app: tauri::AppHandle,
     name: String,
@@ -167,21 +171,24 @@ pub fn rename_template(
     let old = root.join(&name);
     let new = template_dir(&app, &new_name)?;
     if !old.exists() {
-        return Err(format!("Template '{}' introuvable.", name));
+        return Err(i18n::tf("backend.templates.not_found", &[("name", &name)]));
     }
     if new.exists() {
-        return Err(format!("Un template '{}' existe déjà.", new_name));
+        return Err(i18n::tf(
+            "backend.templates.already_exists",
+            &[("name", &new_name)],
+        ));
     }
     std::fs::rename(&old, &new).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// Deletes a template directory and all its content.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_template(app: tauri::AppHandle, name: String) -> Result<(), String> {
     let dir = template_dir(&app, &name)?;
     if !dir.exists() {
-        return Err(format!("Template '{}' introuvable.", name));
+        return Err(i18n::tf("backend.templates.not_found", &[("name", &name)]));
     }
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(())
@@ -192,7 +199,7 @@ pub fn delete_template(app: tauri::AppHandle, name: String) -> Result<(), String
 /// If the destination folder already exists and `overwrite` is true, it is
 /// removed first (re-inserting the template updates it in the project).
 /// Returns the path of the copied folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_template_to_project(
     app: tauri::AppHandle,
     template_name: String,
@@ -202,20 +209,23 @@ pub fn copy_template_to_project(
     validate_name_segment(&template_name)?;
     let src = template_dir(&app, &template_name)?;
     if !src.exists() {
-        return Err(format!("Template '{}' introuvable.", template_name));
+        return Err(i18n::tf(
+            "backend.templates.not_found",
+            &[("name", &template_name)],
+        ));
     }
     // dest_dir comes from the frontend, constrain it to the registered roots
     // like every other filesystem command
     let dest_base = super::fs::check_in_roots(&app, &dest_dir)?;
     if dest_base.as_os_str().is_empty() {
-        return Err("Destination directory is empty".to_string());
+        return Err(i18n::t("backend.templates.empty_destination"));
     }
     let dest = dest_base.join(&template_name);
     if dest.exists() {
         if !overwrite.unwrap_or(false) {
-            return Err(format!(
-                "Le dossier '{}' existe déjà dans le projet.",
-                template_name
+            return Err(i18n::tf(
+                "backend.templates.folder_exists_in_project",
+                &[("name", &template_name)],
             ));
         }
         std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
@@ -249,16 +259,22 @@ fn copy_assets(dest_dir: &Path, paths: &[String]) -> Result<(), String> {
     for src in paths {
         let src_path = Path::new(src);
         if !src_path.exists() {
-            return Err(format!("Chemin introuvable : {}", src));
+            return Err(i18n::tf(
+                "backend.templates.source_not_found",
+                &[("path", src)],
+            ));
         }
         // Sources must come from a picker the user interacted with; a
         // compromised frontend cannot feed arbitrary host paths here.
         if !crate::commands::fs::is_granted(src_path) {
-            return Err(format!("Source non autorisée : {}", src));
+            return Err(i18n::tf(
+                "backend.templates.source_not_allowed",
+                &[("path", src)],
+            ));
         }
         let name = src_path
             .file_name()
-            .ok_or_else(|| format!("Nom de chemin invalide : {}", src))?;
+            .ok_or_else(|| i18n::tf("backend.templates.invalid_path_name", &[("path", src)]))?;
         if src_path.is_dir() {
             crate::commands::fs::copy_dir_recursive(src_path, &dest_dir.join(name))?;
         } else {

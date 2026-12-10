@@ -9,8 +9,18 @@ members = [
 [profile.dev.package."*"]
 opt-level = 3
 
+# Published builds (CI) are tuned for runtime speed: Typst layout and SVG
+# rendering are CPU-bound, `opt-level = "z"` made them noticeably slower.
+# Slow machines can trade a little runtime speed for a much faster build with
+# `./manage.sh build --quick` (overrides lto/codegen-units/incremental through
+# CARGO_PROFILE_RELEASE_* variables, this file stays untouched).
+#
+# `panic = "unwind"`: Typst can panic on some inputs; the preview worker, the
+# PDF export and click-to-source catch it (`compiler::catch_panic`) and reset
+# the preview state instead of letting one panic kill the app.
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = "thin"
+codegen-units = 1
 strip = true
-panic = "abort"
+panic = "unwind"

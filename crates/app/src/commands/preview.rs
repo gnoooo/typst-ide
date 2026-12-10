@@ -1,11 +1,14 @@
 // Preview commands: compile to HTML, invalidate cache, resolve clicks
 
-use crate::commands::fs::anchored_project_root;
+use crate::commands::project_paths::compile_root;
+use crate::i18n;
 use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, PreviewResult, invalidate_preview_file_cache, resolve_click,
+    ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, catch_panic,
+    invalidate_preview_file_cache, preview_image, preview_jump as compiler_preview_jump,
+    preview_pages as compiler_preview_pages, resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -17,30 +20,36 @@ pub struct CursorPos {
     column: u32,
 }
 
-/// Compiles Typst source code to a preview HTML document (pages rendered as inline SVGs)
+/// Compiles Typst source code and returns the preview layout (page hashes and
+/// sizes, cursor position). The SVG of the pages is fetched afterwards with
+/// `preview_pages`, only for the pages a preview shows.
 /// At most one compilation runs at a time. Pending requests are coalesced so
 /// only the latest source is compiled; older pending requests are dropped.
-/// The compile root is the Rust-anchored project root: the invoke arguments are not consulted.
+/// `prerender` lists the pages the caller shows: they are rendered right away.
+/// The compile root is the Rust-anchored project root when a project is open,
+/// otherwise the app data directory: the invoke arguments are not consulted.
 #[tauri::command]
 pub async fn render_preview<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, CompileState>,
     source: String,
     cursor: Option<CursorPos>,
+    prerender: Option<Vec<usize>>,
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     let cur = cursor.map(|c| (c.line_number, c.column));
     let (tx, rx) = oneshot::channel();
     let request = CompileRequest {
         root,
         source,
         cursor: cur,
+        prerender: prerender.unwrap_or_default(),
         result_tx: tx,
     };
     state.request_tx.send(request).map_err(|_| {
         vec![DiagnosticInfo {
             severity: "error".into(),
-            message: "Preview compile worker is not running".into(),
+            message: i18n::t("backend.preview.worker_not_running"),
             hints: vec![],
             line: None,
             column: None,
@@ -51,7 +60,7 @@ pub async fn render_preview<R: Runtime + 'static>(
     rx.await.map_err(|_| {
         vec![DiagnosticInfo {
             severity: "error".into(),
-            message: "Preview compile result was dropped".into(),
+            message: i18n::t("backend.preview.result_dropped"),
             hints: vec![],
             line: None,
             column: None,
@@ -59,6 +68,43 @@ pub async fn render_preview<R: Runtime + 'static>(
             end_column: None,
         }]
     })?
+}
+
+/// A page a preview wants to show: its index and the hash it expects there.
+#[derive(serde::Deserialize, Debug)]
+pub struct PageRequest {
+    index: usize,
+    hash: String,
+}
+
+/// Returns the SVG of the requested pages of the last compiled document
+/// (rendered in parallel when not cached). Pages whose hash no longer matches
+/// the last compile are skipped: the preview asks again with the new layout.
+/// Used by both the embedded preview and the external preview window, which
+/// fetches its pages itself instead of receiving them through the main window.
+#[tauri::command]
+pub async fn preview_pages(pages: Vec<PageRequest>) -> Vec<RenderedPage> {
+    let requests: Vec<(usize, String)> = pages.into_iter().map(|p| (p.index, p.hash)).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        catch_panic(|| compiler_preview_pages(&requests)).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Preview position of the editor cursor in the last compiled document,
+/// without compiling: the preview follows cursor moves that are not edits
+/// (arrows, clicks, search). `None` before the first successful compile.
+#[tauri::command]
+pub async fn preview_jump(cursor: CursorPos) -> Option<JumpPos> {
+    tauri::async_runtime::spawn_blocking(move || {
+        catch_panic(|| compiler_preview_jump(cursor.line_number, cursor.column))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Invalidates the file cache of the persistent preview world.
@@ -82,6 +128,8 @@ pub async fn invalidate_file_cache(path: Option<String>) {
 ///
 /// Runs on the blocking thread pool so it never freezes the UI even if
 /// the preview world lock is temporarily held by a concurrent compile.
+/// Uses the same compile root as `render_preview` so click resolution always
+/// targets the document that was actually rendered.
 #[tauri::command]
 pub async fn resolve_preview_click<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
@@ -90,10 +138,46 @@ pub async fn resolve_preview_click<R: Runtime + 'static>(
     x: f64,
     y: f64,
 ) -> Option<ClickResult> {
-    let root = anchored_project_root(&app).map(|p| p.to_string_lossy().into_owned());
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        resolve_click(root.as_deref(), &source, page, x, y)
+        catch_panic(|| resolve_click(root.as_deref(), &source, page, x, y))
+            .ok()
+            .flatten()
     })
     .await
     .ok()?
+}
+
+/// URI scheme serving the images of rendered preview pages (see
+/// `set_preview_image_base` in the core crate).
+pub const IMAGE_SCHEME: &str = "typst-img";
+
+/// URL prefix of preview images, as the webview spells the custom scheme.
+#[cfg(any(windows, target_os = "android"))]
+pub const IMAGE_URL_BASE: &str = "http://typst-img.localhost/";
+#[cfg(not(any(windows, target_os = "android")))]
+pub const IMAGE_URL_BASE: &str = "typst-img://localhost/";
+
+/// Serves `typst-img://localhost/<hash>`: an image of a rendered preview page.
+/// URLs are content hashes, so responses are cacheable forever.
+pub fn serve_preview_image<R: Runtime>(
+    _ctx: tauri::UriSchemeContext<'_, R>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let hash = request.uri().path().trim_start_matches('/').to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::http::{Response, StatusCode, header};
+        let response = match preview_image(&hash) {
+            Some(image) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, image.mime)
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .body(image.data.as_ref().clone()),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new()),
+        };
+        responder.respond(response.unwrap_or_else(|_| Response::new(Vec::new())));
+    });
 }

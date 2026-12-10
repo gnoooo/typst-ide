@@ -5,6 +5,7 @@ use std::fs;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use rayon::prelude::*;
 use serde::Serialize;
 use std::num::NonZeroUsize;
 use typst::diag::{Severity, SourceDiagnostic};
@@ -26,6 +27,15 @@ fn current_dir() -> String {
         .to_string()
 }
 
+/// Number of preview compiles a comemo cache entry survives without being hit.
+///
+/// Measured on a 313-page single-file document (examples/bench_preview.rs):
+/// every edit adds ~180 MB of memoized results, so 30 grew the process past
+/// 5.7 GB after 27 edits, while 2 stays around 1.2 GB with the same ~230 ms
+/// per keystroke (0 recompiles everything: 1.5 s). 2 rather than 1 leaves room
+/// for one unrelated compile (click-to-source, export) between two keystrokes.
+const COMEMO_MAX_AGE: usize = 2;
+
 // ## Persistent world cache ####################################################
 //
 // Keeps the TypstWrapperWorld alive between preview compilations.
@@ -45,36 +55,174 @@ fn preview_world_cache() -> &'static Mutex<Option<(TypstWrapperWorld, String)>> 
 // On large documents with many static pages (title page, bibliography…),
 // only pages that actually changed since the last compile are re-rendered.
 
-static SVG_CACHE: OnceLock<Mutex<HashMap<u128, String>>> = OnceLock::new();
+/// A rendered page: its SVG and the images it references (see below).
+struct CachedSvg {
+    svg: String,
+    images: Vec<u128>,
+}
 
-fn svg_cache() -> &'static Mutex<HashMap<u128, String>> {
+static SVG_CACHE: OnceLock<Mutex<HashMap<u128, CachedSvg>>> = OnceLock::new();
+
+fn svg_cache() -> &'static Mutex<HashMap<u128, CachedSvg>> {
     SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-// ## Last-preview page hashes ##################################################
+// ## Preview images ############################################################
 //
-// Keeps the hashes of the pages sent in the last successful preview compile.
-// Only pages whose hash changed (or whose index changed because the page count
-// changed) are returned to the frontend; the frontend receives the full ordered
-// hash list so it can add/remove/update divs correctly.
+// typst-svg embeds every raster image as a base64 `data:` URL, in every page
+// that shows it and on every render. Once the app has set an image URL base
+// (`set_preview_image_base`), rendered pages reference each image by the hash
+// of its content instead (`{base}{hash}`) and the image is served once by the
+// app (`preview_image`): pages are a few KB instead of hundreds, an image used
+// on several pages is transferred and decoded once, and the webview caches it.
+// Without a base (tests, benchmarks) pages keep their data URLs.
 
-static LAST_PREVIEW_HASHES: OnceLock<Mutex<Vec<u128>>> = OnceLock::new();
+static IMAGE_BASE: OnceLock<String> = OnceLock::new();
 
-fn last_preview_hashes() -> &'static Mutex<Vec<u128>> {
-    LAST_PREVIEW_HASHES.get_or_init(|| Mutex::new(Vec::new()))
+/// An image extracted from the rendered pages.
+#[derive(Clone)]
+pub struct PreviewImage {
+    pub mime: String,
+    pub data: Arc<Vec<u8>>,
+}
+
+static IMAGE_CACHE: OnceLock<Mutex<HashMap<u128, PreviewImage>>> = OnceLock::new();
+
+fn image_cache() -> &'static Mutex<HashMap<u128, PreviewImage>> {
+    IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Sets the URL prefix rendered pages use to reference their images, e.g.
+/// `typst-img://localhost/`. Only the first call has an effect.
+pub fn set_preview_image_base(base: &str) {
+    let _ = IMAGE_BASE.set(base.to_owned());
+}
+
+/// Returns the image of a rendered preview page by its hex hash.
+pub fn preview_image(hash: &str) -> Option<PreviewImage> {
+    let hash = u128::from_str_radix(hash, 16).ok()?;
+    image_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&hash)
+        .cloned()
+}
+
+/// Replaces the base64 images of a rendered page by `{base}{hash}` URLs and
+/// stores them in the image cache. Returns the page and its image hashes.
+fn extract_images(svg: String, base: &str) -> (String, Vec<u128>) {
+    use base64::Engine;
+    const START: &str = "xlink:href=\"data:";
+    if !svg.contains(START) {
+        return (svg, Vec::new());
+    }
+    let mut out = String::with_capacity(svg.len() / 4);
+    let mut images = Vec::new();
+    let mut rest = svg.as_str();
+    while let Some(at) = rest.find(START) {
+        let url_start = at + START.len() - "data:".len();
+        let Some(len) = rest[url_start..].find('"') else {
+            break;
+        };
+        let url = &rest[url_start..url_start + len];
+        let parsed = url
+            .strip_prefix("data:")
+            .and_then(|u| u.split_once(";base64,"));
+        let Some((mime, data)) = parsed else {
+            // Not a base64 image: keep it as is.
+            out.push_str(&rest[..url_start + len]);
+            rest = &rest[url_start + len..];
+            continue;
+        };
+        let hash = typst_utils::hash128(data);
+        let stored = {
+            let mut cache = image_cache().lock().unwrap_or_else(|p| p.into_inner());
+            match cache.entry(hash) {
+                std::collections::hash_map::Entry::Occupied(_) => true,
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    match base64::engine::general_purpose::STANDARD.decode(data) {
+                        Ok(bytes) => {
+                            slot.insert(PreviewImage {
+                                mime: mime.to_owned(),
+                                data: Arc::new(bytes),
+                            });
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+            }
+        };
+        if !stored {
+            // Invalid base64: keep the data URL as is.
+            out.push_str(&rest[..url_start + len]);
+            rest = &rest[url_start + len..];
+            continue;
+        }
+        images.push(hash);
+        out.push_str(&rest[..url_start]);
+        out.push_str(base);
+        out.push_str(&format!("{hash:032x}"));
+        rest = &rest[url_start + len..];
+    }
+    out.push_str(rest);
+    (out, images)
 }
 
 // ## Last-compiled document cache #############################################
 //
-// Caches the last successfully compiled PagedDocument from the preview worker
-// so click-to-source can reuse it instead of recompiling. Stored as an Arc so
-// callers never hold the world lock while resolving a click.
+// The last successfully compiled PagedDocument of the preview worker, with the
+// hash of its source and the hash of each of its pages. Click-to-source reuses
+// it instead of recompiling, and `preview_pages` renders the pages a preview
+// asks for from it (lazily, only the pages it shows). Stored behind Arcs so
+// callers never hold the world lock nor this lock while rendering.
 
-#[allow(clippy::type_complexity)]
-static LAST_DOCUMENT: OnceLock<Mutex<Option<(u64, Arc<PagedDocument>)>>> = OnceLock::new();
+#[derive(Clone)]
+struct LastDocument {
+    source_hash: u64,
+    /// Main source the document was compiled from (cheap to clone).
+    source: typst::syntax::Source,
+    document: Arc<PagedDocument>,
+    page_hashes: Arc<Vec<u128>>,
+}
 
-fn last_document() -> &'static Mutex<Option<(u64, Arc<PagedDocument>)>> {
+static LAST_DOCUMENT: OnceLock<Mutex<Option<LastDocument>>> = OnceLock::new();
+
+fn last_document() -> &'static Mutex<Option<LastDocument>> {
     LAST_DOCUMENT.get_or_init(|| Mutex::new(None))
+}
+
+/// Drops every process-wide preview cache (world, SVGs, last document). Used after a Typst panic: the state left behind by a compile
+/// that unwound halfway is not trusted, the next compile starts from scratch.
+pub fn reset_preview_state() {
+    *preview_world_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    svg_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    image_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    *last_document().lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Runs `f`, turning a panic (Typst does panic on some inputs) into an error
+/// carrying the panic message. The preview state is reset on panic (see
+/// [`reset_preview_state`]). Requires `panic = "unwind"` (release profile).
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        reset_preview_state();
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_owned());
+        tracing::error!(%message, "typst panicked, preview state reset");
+        message
+    })
 }
 
 /// Hash of the source text used to tag the last-compiled document cache.
@@ -115,6 +263,21 @@ fn byte_to_line_col(text: &str, byte: usize) -> (u32, u32) {
     (line + 1, col + 1)
 }
 
+/// Same as [`byte_to_line_col`], using the line index Typst keeps for every
+/// `Source` (O(log n) instead of a scan of the text up to `byte`, which made
+/// diagnostics on large documents quadratic).
+fn source_byte_to_line_col(source: &typst::syntax::Source, byte: usize) -> (u32, u32) {
+    let lines = source.lines();
+    let byte = byte.min(lines.len_bytes());
+    let position = (|| {
+        let line = lines.byte_to_line(byte)?;
+        let line_start = lines.line_to_byte(line)?;
+        let col = lines.byte_to_utf16(byte)? - lines.byte_to_utf16(line_start)?;
+        Some((line as u32 + 1, col as u32 + 1))
+    })();
+    position.unwrap_or_else(|| byte_to_line_col(source.text(), byte))
+}
+
 /// Converts a slice of Typst diagnostics to serializable `DiagnosticInfo`s,
 /// resolving each span to a line/column position in the source.
 fn collect_diagnostics(
@@ -143,9 +306,8 @@ fn collect_diagnostics(
                     typst::syntax::DiagSpanKind::Range { range, .. } => range,
                     typst::syntax::DiagSpanKind::Detached => return None,
                 };
-                let text = source.text();
-                let (l, c) = byte_to_line_col(text, range.start);
-                let (el, ec) = byte_to_line_col(text, range.end);
+                let (l, c) = source_byte_to_line_col(&source, range.start);
+                let (el, ec) = source_byte_to_line_col(&source, range.end);
                 Some((l, c, el, ec))
             })();
 
@@ -188,9 +350,7 @@ pub struct CompileTimings {
     pub total_ms: u64,
 }
 
-/// A single rendered page returned by `compile_to_preview_html`.
-/// The frontend uses `hash` to detect which pages actually changed between compilations
-/// and skips DOM updates for unchanged pages, avoiding redundant browser re-renders.
+/// A single rendered page returned by [`preview_pages`].
 #[derive(Serialize, Clone)]
 pub struct RenderedPage {
     /// 0-based index of this page in the document.
@@ -202,14 +362,17 @@ pub struct RenderedPage {
     pub hash: String,
 }
 
-/// Result returned by `compile_to_preview_html`.
+/// Result returned by `compile_to_preview_html`: the layout of the document,
+/// without any SVG. A preview lays out one sized placeholder per page and
+/// fetches the SVG of the pages it shows (and that changed) with
+/// [`preview_pages`]: on a large document only the visible pages are ever
+/// rendered, serialized and parsed by the webview.
 #[derive(Serialize, Clone)]
 pub struct PreviewResult {
-    /// Only pages whose content changed since the last successful compile.
-    pub pages: Vec<RenderedPage>,
     /// Hex-encoded hashes of all pages in document order.
-    /// The frontend uses this to add/remove pages and to skip unchanged divs.
     pub page_hashes: Vec<String>,
+    /// `[width, height]` of every page, in pt.
+    pub page_sizes: Vec<[f64; 2]>,
     pub jump_pos: Option<JumpPos>,
     pub timings: CompileTimings,
 }
@@ -257,33 +420,118 @@ fn monaco_pos_to_byte(text: &str, line: u32, column: u32) -> usize {
     byte_pos
 }
 
-/// Search a single frame for the glyph whose `glyph.span.1` (offset within span)
-/// is closest to `target_offset`. Returns the distance and the position.
-fn best_glyph_in_frame(frame: &Frame, span: Span, target_offset: u16) -> Option<(u16, Point)> {
-    let mut best_global: Option<(u16, Point)> = None;
+/// Number of leaves tried on each side of the cursor when the node under it
+/// produced nothing visible (space, paragraph break, markup delimiter, label,
+/// code). The search is a single pass over the document whatever this is.
+const JUMP_NEIGHBOR_LEAVES: usize = 64;
 
-    for &(mut pos, ref item) in frame.items() {
-        if let FrameItem::Group(group) = item {
-            if let Some((dist, point)) = best_glyph_in_frame(&group.frame, span, target_offset) {
-                let candidate = (dist, pos + point.transform(group.transform));
-                if best_global.as_ref().is_none_or(|(d, _)| dist < *d) {
-                    best_global = Some(candidate);
-                }
-            }
-        } else if let FrameItem::Text(text) = item {
-            for glyph in &text.glyphs {
-                if glyph.span.0 == span {
-                    let dist = target_offset.abs_diff(glyph.span.1);
-                    if best_global.as_ref().is_none_or(|(d, _)| dist < *d) {
-                        best_global = Some((dist, pos));
-                    }
-                }
-                pos.x += glyph.x_advance.at(text.size);
-            }
+/// A source node the cursor may be shown at, by priority (lower is better).
+struct JumpCandidate {
+    rank: usize,
+    /// Offset inside the node the glyph should be closest to.
+    target: u16,
+}
+
+/// Hasher for span keys: a span is already a well-distributed 64-bit number,
+/// SipHash on every glyph of the document would cost more than the lookup.
+#[derive(Default)]
+struct SpanHasher(u64);
+
+impl std::hash::Hasher for SpanHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
         }
     }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
 
-    best_global
+type SpanMap<V> = HashMap<Span, V, std::hash::BuildHasherDefault<SpanHasher>>;
+
+/// Rendered occurrences of one candidate at its best offset distance. The same
+/// source text can be rendered several times: a heading also appears in the
+/// outline and in running headers.
+#[derive(Clone, Default)]
+struct JumpHits {
+    dist: u16,
+    places: Vec<(usize, Point)>,
+}
+
+/// Visits every visible item of `frame` (glyphs, images, shapes) whose span is
+/// a candidate and records, per candidate, the closest occurrences.
+/// `transform` maps `frame` coordinates to page coordinates.
+fn collect_jump_hits(
+    frame: &Frame,
+    transform: typst::layout::Transform,
+    page: usize,
+    candidates: &SpanMap<JumpCandidate>,
+    hits: &mut [Option<JumpHits>],
+) {
+    let offer = |hits: &mut [Option<JumpHits>], span: Span, offset: u16, pos: Point| {
+        let Some(candidate) = candidates.get(&span) else {
+            return;
+        };
+        let dist = candidate.target.abs_diff(offset);
+        let place = (page, pos.transform(transform));
+        match &mut hits[candidate.rank] {
+            Some(h) if dist > h.dist => {}
+            // Several glyphs of one occurrence share the distance (ligatures,
+            // shaping clusters): keep one place per page.
+            Some(h) if dist == h.dist => {
+                if h.places.last().is_none_or(|(p, _)| *p != page) {
+                    h.places.push(place);
+                }
+            }
+            slot => {
+                *slot = Some(JumpHits {
+                    dist,
+                    places: vec![place],
+                })
+            }
+        }
+    };
+    for (pos, item) in frame.items() {
+        let pos = *pos;
+        match item {
+            FrameItem::Group(group) => {
+                let inner =
+                    typst::layout::Transform::translate(pos.x, pos.y).pre_concat(group.transform);
+                collect_jump_hits(
+                    &group.frame,
+                    transform.pre_concat(inner),
+                    page,
+                    candidates,
+                    hits,
+                );
+            }
+            FrameItem::Text(text) => {
+                // Consecutive glyphs mostly come from the same node: skip the
+                // lookup while the span is one already known not to match.
+                let mut miss: Option<Span> = None;
+                let mut x = pos.x;
+                for glyph in &text.glyphs {
+                    let span = glyph.span.0;
+                    if miss != Some(span) {
+                        if candidates.contains_key(&span) {
+                            offer(hits, span, glyph.span.1, Point::new(x, pos.y));
+                        } else {
+                            miss = Some(span);
+                        }
+                    }
+                    x += glyph.x_advance.at(text.size);
+                }
+            }
+            FrameItem::Image(_, _, span) | FrameItem::Shape(_, span) => {
+                offer(hits, *span, 0, pos);
+            }
+            FrameItem::Link(..) | FrameItem::Tag(_) => {}
+        }
+    }
 }
 
 /// Find the exact rendered position of the cursor in the document.
@@ -291,46 +539,147 @@ fn best_glyph_in_frame(frame: &Frame, span: Span, target_offset: u16) -> Option<
 /// Unlike `typst_ide::jump_from_cursor` which matches by span identity only,
 /// this function also matches the byte offset *within* the span (`glyph.span.1`),
 /// giving precise cursor placement for multi-line text nodes that wrap across pages.
+/// It examines ALL pages and picks the *closest* glyph match, not the first
+/// page that happens to contain the span.
 ///
-/// Critically, it examines ALL pages and picks the *closest* glyph match by
-/// `glyph.span.1` distance, not the first page that happens to contain the span.
+/// While typing, the cursor is often on a node that renders nothing (after a
+/// space, on an empty line, on `=`, `*`, `]`, a label, a math identifier…).
+/// Candidates are then tried by priority: the leaves touching the cursor, their
+/// ancestors (an image call, a heading, a table), then the nearest leaves on
+/// each side, alternating. All candidates are matched in one pass.
+///
+/// When the chosen node is rendered several times (a heading in the outline
+/// and in running headers), the occurrence closest to the nearest node
+/// rendered only once (the surrounding text) wins.
 fn find_precise_cursor_position(
     document: &PagedDocument,
     source: &typst::syntax::Source,
     cursor: usize,
 ) -> Option<JumpPos> {
     let root = LinkedNode::new(source.root());
+    let before = root.leaf_at(cursor, Side::Before);
+    let after = root.leaf_at(cursor, Side::After);
+    let anchor = before.clone().or_else(|| after.clone())?;
 
-    let node = root
-        .leaf_at(cursor, Side::Before)
-        .filter(|n| matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText))
-        .or_else(|| {
-            root.leaf_at(cursor, Side::After)
-                .filter(|n| matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText))
-        })?;
-
-    let span = node.span();
-    let range = node.range();
-    let target_offset = cursor.saturating_sub(range.start) as u16;
-
-    // Search ALL pages, pick the one with the smallest glyph offset distance.
-    let mut best: Option<(u16, usize, Point)> = None;
-
-    for (page_idx, page) in document.pages().iter().enumerate() {
-        if let Some((dist, point)) = best_glyph_in_frame(&page.frame, span, target_offset) {
-            let is_better = best.as_ref().is_none_or(|(d, ..)| dist < *d);
-            if is_better {
-                best = Some((dist, page_idx, point));
-            }
+    let mut candidates: SpanMap<JumpCandidate> = SpanMap::default();
+    let mut add = |span: Span, target: usize| {
+        if span.is_detached() {
+            return;
+        }
+        let rank = candidates.len();
+        candidates.entry(span).or_insert(JumpCandidate {
+            rank,
+            target: target.min(u16::MAX as usize) as u16,
+        });
+    };
+    let offset_in = |node: &LinkedNode| cursor.saturating_sub(node.offset());
+    // A text leaf is the best anchor: prefer it whichever side it is on.
+    let not_text = |n: &LinkedNode| !matches!(n.kind(), SyntaxKind::Text | SyntaxKind::MathText);
+    let mut touching: Vec<LinkedNode> = before.into_iter().chain(after).collect();
+    touching.sort_by_key(not_text);
+    for node in &touching {
+        add(node.span(), offset_in(node));
+    }
+    let mut parent = anchor.parent();
+    while let Some(node) = parent {
+        if !matches!(node.kind(), SyntaxKind::Markup) {
+            add(node.span(), 0);
+        }
+        parent = node.parent();
+    }
+    let (mut prev, mut next) = (anchor.prev_leaf(), anchor.next_leaf());
+    for _ in 0..JUMP_NEIGHBOR_LEAVES {
+        if let Some(node) = prev.take() {
+            add(node.span(), node.len());
+            prev = node.prev_leaf();
+        }
+        if let Some(node) = next.take() {
+            add(node.span(), 0);
+            next = node.next_leaf();
         }
     }
 
-    let (_, page_idx, point) = best?;
+    let mut hits: Vec<Option<JumpHits>> = vec![None; candidates.len()];
+    for (page_idx, page) in document.pages().iter().enumerate() {
+        collect_jump_hits(
+            &page.frame,
+            typst::layout::Transform::identity(),
+            page_idx,
+            &candidates,
+            &mut hits,
+        );
+    }
+
+    let mut ranked = hits.into_iter().flatten();
+    let best = ranked.next()?;
+    let (page_idx, point) = if best.places.len() == 1 {
+        best.places[0]
+    } else {
+        let reference = ranked.find(|h| h.places.len() == 1).map(|h| h.places[0]);
+        match reference {
+            Some((ref_page, ref_point)) => *best
+                .places
+                .iter()
+                .min_by(|(pa, a), (pb, b)| {
+                    let key = |p: usize, pt: &Point| {
+                        (p.abs_diff(ref_page), (pt.y - ref_point.y).to_pt().abs())
+                    };
+                    key(*pa, a)
+                        .partial_cmp(&key(*pb, b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap(),
+            None => best.places[0],
+        }
+    };
     Some(JumpPos {
         page: page_idx + 1,
         x: point.x.to_pt(),
         y: point.y.to_pt(),
     })
+}
+
+/// Jump position of the editor cursor (Monaco 1-based line, UTF-16 column).
+fn jump_for_cursor(
+    document: &PagedDocument,
+    source: &typst::syntax::Source,
+    line: u32,
+    column: u32,
+) -> Option<JumpPos> {
+    let line_start = source
+        .lines()
+        .line_to_byte(line.saturating_sub(1) as usize)
+        .unwrap_or(0);
+    let offset = line_start + monaco_pos_to_byte(&source.text()[line_start..], 1, column);
+    find_precise_cursor_position(document, source, offset)
+}
+
+/// Jump position of the editor cursor in the last compiled preview document,
+/// without compiling: used when the cursor moves without an edit (arrows,
+/// clicks, search). `None` before the first successful compile.
+///
+/// Neither the world lock nor the document lock is held during the search,
+/// so it never waits for a running compile.
+pub fn preview_jump(line: u32, column: u32) -> Option<JumpPos> {
+    let last = last_document()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()?;
+    jump_for_cursor(&last.document, &last.source, line, column)
+}
+
+/// Warms the process-wide caches the first preview would otherwise pay for:
+/// the system font scan, the standard library and comemo's memoized results
+/// for an empty document. Called once on the preview worker thread at startup,
+/// so it never blocks the UI and the first real compile starts warm.
+pub fn warm_up() {
+    let t = Instant::now();
+    let world = create_default_world("");
+    let _ = typst::compile::<PagedDocument>(&world).output;
+    tracing::debug!(
+        warm_up_ms = t.elapsed().as_millis() as u64,
+        "preview warm-up done"
+    );
 }
 
 /// Creates a default world (paged target) with the given content
@@ -357,13 +706,20 @@ pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
 ///    On the same project root it is reused, only the main source is swapped via
 ///    `reset_source`.  When the root changes the world is recreated from scratch.
 ///
-/// 2. **SVG page cache**: each compiled `Page` is hashed with `typst_utils::hash128`.
-///    The SVG string for unchanged pages is returned from the cache without
-///    calling `typst_svg::svg` again, which is the most expensive per-page step.
+/// 2. **Lazy SVG**: each compiled `Page` is hashed with `typst_utils::hash128`;
+///    only the layout (hashes + sizes) is returned. SVGs are rendered on demand
+///    by [`preview_pages`] and cached by page hash, so an unchanged page is
+///    never rendered twice and an off-screen page is never rendered at all.
+///
+/// `prerender` lists the pages the caller is about to request (its visible
+/// pages): they are rendered in parallel right away so the following
+/// `preview_pages` call is a cache hit. The page under the cursor is always
+/// prerendered.
 pub fn compile_to_preview_html(
     root: Option<&str>,
     content: &str,
     cursor: Option<(u32, u32)>,
+    prerender: &[usize],
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
     let t_total = Instant::now();
 
@@ -375,7 +731,7 @@ pub fn compile_to_preview_html(
     //    `invalidate_preview_file_cache` / `resolve_click` does not stall
     //    behind the whole compile+render pipeline.
     let t_world = Instant::now();
-    let (document, jump_pos, world_ms, compile_ms) = {
+    let (document, source, jump_pos, world_ms, compile_ms) = {
         let mut world_guard = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -397,13 +753,15 @@ pub fn compile_to_preview_html(
         // comemo automatically memoizes internal typst functions (eval, layout…) using
         // `Tracked<World>` access tracking. Because we reuse the same world with a stable
         // FileId (via Source::replace), comemo can reuse results for unchanged parts of the
-        // document. evict(30) keeps the cache bounded: entries not hit in 30 compilations
-        // are evicted, preventing unbounded memory growth.
+        // document. Each keystroke only reuses what the previous compile produced,
+        // so the cache keeps the results of the last COMEMO_MAX_AGE compiles (see
+        // there); it is evicted after failed compiles too, which are frequent
+        // while typing.
         let t_compile = Instant::now();
-        let document: PagedDocument = typst::compile(world as &_)
-            .output
-            .map_err(|errors| collect_diagnostics(&errors, world))?;
-        typst::comemo::evict(30);
+        let output = typst::compile(world as &_).output;
+        typst::comemo::evict(COMEMO_MAX_AGE);
+        let document: PagedDocument =
+            output.map_err(|errors| collect_diagnostics(&errors, world))?;
         let compile_ms = t_compile.elapsed().as_millis() as u64;
         tracing::debug!(
             compile_ms,
@@ -411,90 +769,75 @@ pub fn compile_to_preview_html(
             "typst compile done"
         );
 
-        // Cache the compiled document for click-to-source reuse.
         let document = Arc::new(document);
-        *last_document().lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((hash_source(content), Arc::clone(&document)));
 
         // Compute the preview jump position corresponding to the editor cursor
-        let jump_pos = cursor.and_then(|(line, col)| {
-            let source = world.source(world.main()).ok()?;
-            let offset = monaco_pos_to_byte(source.text(), line, col);
-            find_precise_cursor_position(&document, &source, offset)
-        });
+        let source = world
+            .source(world.main())
+            .unwrap_or_else(|_| typst::syntax::Source::detached(content));
+        let jump_pos =
+            cursor.and_then(|(line, col)| jump_for_cursor(&document, &source, line, col));
 
-        (document, jump_pos, world_ms, compile_ms)
+        (document, source, jump_pos, world_ms, compile_ms)
     };
 
-    // 3. Render pages to SVG (with per-page cache)
+    // 3. Hash pages (parallel), publish the document, prerender visible pages.
     let t_svg = Instant::now();
-    let mut svg_guard = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
-    let last_hashes = last_preview_hashes()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let mut all_hashes: Vec<u128> = Vec::with_capacity(document.pages().len());
-    let mut changed_pages: Vec<RenderedPage> = Vec::new();
-    let length_changed = last_hashes.len() != document.pages().len();
+    let page_hashes: Arc<Vec<u128>> = Arc::new(
+        document
+            .pages()
+            .par_iter()
+            .map(typst_utils::hash128)
+            .collect(),
+    );
+    let page_sizes: Vec<[f64; 2]> = document
+        .pages()
+        .iter()
+        .map(|page| {
+            let size = page.frame.size();
+            [size.x.to_pt(), size.y.to_pt()]
+        })
+        .collect();
 
-    for (i, page) in document.pages().iter().enumerate() {
-        let hash = typst_utils::hash128(page);
-        all_hashes.push(hash);
+    let last = LastDocument {
+        source_hash: hash_source(content),
+        source,
+        document: Arc::clone(&document),
+        page_hashes: Arc::clone(&page_hashes),
+    };
+    *last_document().lock().unwrap_or_else(|p| p.into_inner()) = Some(last.clone());
 
-        if length_changed || last_hashes.get(i) != Some(&hash) {
-            let t_page = Instant::now();
-            let cached = svg_guard.contains_key(&hash);
-            let svg = svg_guard
-                .entry(hash)
-                .or_insert_with(|| {
-                    let t_render = Instant::now();
-                    let svg = typst_svg::svg(
-                        page,
-                        &typst_svg::SvgOptions {
-                            render_bleed: false,
-                            pretty: false,
-                        },
-                    );
-                    tracing::debug!(
-                        page_index = i,
-                        render_ms = t_render.elapsed().as_millis() as u64,
-                        "rendered page svg"
-                    );
-                    svg
-                })
-                .clone();
-            tracing::debug!(
-                page_index = i,
-                cache_hit = cached,
-                total_ms = t_page.elapsed().as_millis() as u64,
-                "page svg ready"
-            );
-            changed_pages.push(RenderedPage {
-                index: i,
-                svg,
-                hash: format!("{hash:032x}"),
-            });
-        }
+    let mut wanted: Vec<usize> = prerender
+        .iter()
+        .copied()
+        .filter(|&i| i < page_hashes.len())
+        .collect();
+    if let Some(jump) = &jump_pos {
+        wanted.push(jump.page - 1);
     }
-    drop(last_hashes);
-
-    // Evict SVG cache entries for pages no longer in this document.
-    let current_hashes: std::collections::HashSet<u128> = all_hashes.iter().copied().collect();
-    svg_guard.retain(|k, _| current_hashes.contains(k));
-    drop(svg_guard);
+    render_into_cache(&last, &wanted);
+    {
+        // Evict SVG cache entries for pages no longer in this document.
+        // Then the images no remaining page references.
+        let current: std::collections::HashSet<u128> = page_hashes.iter().copied().collect();
+        let mut cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|k, _| current.contains(k));
+        let used: std::collections::HashSet<u128> = cache
+            .values()
+            .flat_map(|page| page.images.iter().copied())
+            .collect();
+        drop(cache);
+        image_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| used.contains(k));
+    }
     let svg_ms = t_svg.elapsed().as_millis() as u64;
-
-    // Remember what we sent so the next compile can return only changed pages.
-    *last_preview_hashes()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = all_hashes.clone();
-
-    let page_hashes: Vec<String> = all_hashes.iter().map(|h| format!("{h:032x}")).collect();
     let total_ms = t_total.elapsed().as_millis() as u64;
 
-    let t_serialize = Instant::now();
-    let result = Ok(PreviewResult {
-        pages: changed_pages,
-        page_hashes,
+    Ok(PreviewResult {
+        page_hashes: page_hashes.iter().map(|h| format!("{h:032x}")).collect(),
+        page_sizes,
         jump_pos,
         timings: CompileTimings {
             world_ms,
@@ -502,13 +845,96 @@ pub fn compile_to_preview_html(
             svg_ms,
             total_ms,
         },
-    });
-    tracing::debug!(
-        serialize_ms = t_serialize.elapsed().as_millis() as u64,
-        changed_pages = result.as_ref().map_or(0, |r| r.pages.len()),
-        "preview result built"
-    );
-    result
+    })
+}
+
+/// Renders the given pages of `last` that are not in the SVG cache yet, in
+/// parallel (rayon pool, one page per core), and stores them in the cache. The
+/// cache lock is only held for the lookup and the insertion.
+fn render_into_cache(last: &LastDocument, indices: &[usize]) {
+    let missing: Vec<usize> = {
+        let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        let mut seen = std::collections::HashSet::new();
+        indices
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let hash = last.page_hashes[i];
+                !cache.contains_key(&hash) && seen.insert(hash)
+            })
+            .collect()
+    };
+    if missing.is_empty() {
+        return;
+    }
+    let pages = last.document.pages();
+    let base = IMAGE_BASE.get();
+    let rendered: Vec<(u128, CachedSvg)> = missing
+        .par_iter()
+        .map(|&i| {
+            let t_render = Instant::now();
+            let svg = typst_svg::svg(
+                &pages[i],
+                &typst_svg::SvgOptions {
+                    render_bleed: false,
+                    pretty: false,
+                },
+            );
+            tracing::debug!(
+                page_index = i,
+                render_ms = t_render.elapsed().as_millis() as u64,
+                "rendered page svg"
+            );
+            let (svg, images) = match base {
+                Some(base) => extract_images(svg, base),
+                None => (svg, Vec::new()),
+            };
+            (last.page_hashes[i], CachedSvg { svg, images })
+        })
+        .collect();
+    svg_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extend(rendered);
+}
+
+/// Returns the SVG of the requested pages of the last compiled preview
+/// document, rendering (in parallel) the ones not cached yet.
+///
+/// Each request is `(index, hash)`: a page is only returned while the last
+/// document still has that hash at that index. A request made for a layout
+/// that a newer compile already replaced is dropped; the preview asks again
+/// when it receives the new layout.
+pub fn preview_pages(requests: &[(usize, String)]) -> Vec<RenderedPage> {
+    let Some(last) = last_document()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+    else {
+        return Vec::new();
+    };
+    let valid: Vec<usize> = requests
+        .iter()
+        .filter(|(i, hash)| {
+            last.page_hashes
+                .get(*i)
+                .is_some_and(|h| format!("{h:032x}") == *hash)
+        })
+        .map(|(i, _)| *i)
+        .collect();
+    render_into_cache(&last, &valid);
+    let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+    valid
+        .into_iter()
+        .filter_map(|i| {
+            let hash = last.page_hashes[i];
+            cache.get(&hash).map(|page| RenderedPage {
+                index: i,
+                svg: page.svg.clone(),
+                hash: format!("{hash:032x}"),
+            })
+        })
+        .collect()
 }
 
 /// Result of resolving a click in the preview back to a source position.
@@ -539,7 +965,7 @@ pub fn resolve_click(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .and_then(|(hash, doc)| (*hash == source_hash).then(|| Arc::clone(doc)));
+        .and_then(|last| (last.source_hash == source_hash).then(|| Arc::clone(&last.document)));
 
     let mut world_guard = preview_world_cache()
         .lock()
@@ -569,7 +995,7 @@ pub fn resolve_click(
         Jump::Url(_) | Jump::Position(_) => return None,
     };
     let source = world.source(file_id).ok()?;
-    let (line, column) = byte_to_line_col(source.text(), offset);
+    let (line, column) = source_byte_to_line_col(&source, offset);
     Some(ClickResult { line, column })
 }
 
@@ -644,6 +1070,28 @@ mod tests {
     use pdf_extract::extract_text;
     use tempfile::tempdir;
 
+    /// Serializes the tests that exercise the preview pipeline. `PREVIEW_WORLD`,
+    /// `LAST_PREVIEW_HASHES` and `SVG_CACHE` are process-global and the test
+    /// harness runs tests in parallel: without this lock a compile in one test
+    /// would swap the world / diff baseline under another, making the
+    /// page-diff assertions non-deterministic.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Compiles a preview and turns diagnostics into a readable panic message
+    /// (`DiagnosticInfo` intentionally does not implement `Debug`).
+    fn compile_preview(root: Option<&str>, content: &str, prerender: &[usize]) -> PreviewResult {
+        compile_to_preview_html(root, content, None, prerender).unwrap_or_else(|diags| {
+            panic!(
+                "preview compile failed: {:?}",
+                diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+            )
+        })
+    }
+
     #[test]
     fn test_compile() {
         let dir = tempdir().unwrap();
@@ -672,13 +1120,27 @@ mod tests {
     }
 
     #[test]
+    fn source_line_index_matches_the_text_scan() {
+        let text = "ab😀cd\nsecond line\n\nlast é";
+        let source = typst::syntax::Source::detached(text);
+        for byte in (0..=text.len()).filter(|&b| text.is_char_boundary(b)) {
+            assert_eq!(
+                source_byte_to_line_col(&source, byte),
+                byte_to_line_col(text, byte),
+                "byte {byte}"
+            );
+        }
+    }
+
+    #[test]
     fn resolve_click_maps_preview_click_to_source_position() {
+        let _guard = preview_test_lock();
         // Mirrors the production flow: render_preview warms the persistent
         // world cache, then resolve_click reuses it to map a click.
         let root = Some("/tmp/opencode/click-test-root".to_string());
         let content = "Hello world";
 
-        let res = compile_to_preview_html(root.as_deref(), content, None)
+        let res = compile_to_preview_html(root.as_deref(), content, None, &[])
             .map_err(|d| {
                 d.iter()
                     .map(|x| x.message.clone())
@@ -686,7 +1148,7 @@ mod tests {
                     .join("; ")
             })
             .expect("compile_to_preview_html should succeed for plain text");
-        assert!(!res.pages.is_empty());
+        assert!(!res.page_hashes.is_empty());
 
         // Default page: A4 with 2.5cm margins. The first line starts at
         // ~(70.9pt, 70.9pt) in 11pt text. Sweep a small grid of candidate
@@ -717,10 +1179,11 @@ mod tests {
 
     #[test]
     fn preview_survives_a_poisoned_world_cache() {
+        let _guard = preview_test_lock();
         // Same root as the click test above: the persistent world cache is global,
         // and a compile with a different root would swap the world under a concurrently running test.
         let root = Some("/tmp/opencode/click-test-root".to_string());
-        let warm = compile_to_preview_html(root.as_deref(), "Hello", None);
+        let warm = compile_to_preview_html(root.as_deref(), "Hello", None, &[]);
         assert!(warm.is_ok(), "precondition: warm-up compile succeeds");
 
         // Poison the cache: panic while holding the lock (mirrors a Typst
@@ -733,7 +1196,283 @@ mod tests {
         assert!(cache.is_poisoned(), "precondition: mutex got poisoned");
 
         // The next compile must recover instead of panicking on the poison.
-        let res = compile_to_preview_html(root.as_deref(), "Hello", None);
+        let res = compile_to_preview_html(root.as_deref(), "Hello", None, &[]);
         assert!(res.is_ok(), "preview must survive a poisoned world cache");
+    }
+
+    #[test]
+    fn catch_panic_reports_the_message_and_resets_the_state() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        compile_preview(root.as_deref(), "Hello", &[0]);
+        assert!(
+            last_document()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+        );
+
+        let err = catch_panic(|| panic!("boom")).unwrap_err();
+        assert_eq!(err, "boom");
+        assert!(
+            preview_world_cache()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
+        );
+        assert!(
+            last_document()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
+        );
+        assert!(
+            svg_cache()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        );
+
+        // The next compile rebuilds everything.
+        let next = compile_preview(root.as_deref(), "Hello", &[]);
+        assert_eq!(next.page_hashes.len(), 1);
+        assert_eq!(catch_panic(|| 7).unwrap(), 7);
+    }
+
+    /// Jump position for the cursor at the given 1-based line and column.
+    fn jump_at(content: &str, line: u32, column: u32) -> Option<JumpPos> {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        compile_to_preview_html(Some(&root), content, Some((line, column)), &[])
+            .unwrap_or_else(|_| panic!("compile failed"))
+            .jump_pos
+    }
+
+    /// Page per paragraph: `First` on page 1, the test content on page 2.
+    fn on_page_two(body: &str) -> String {
+        format!("First\n#pagebreak()\n{body}")
+    }
+
+    #[test]
+    fn jump_follows_text_and_its_offset() {
+        let _guard = preview_test_lock();
+        let src = on_page_two("Hello wonderful world");
+        let start = jump_at(&src, 3, 1).expect("jump");
+        let end = jump_at(&src, 3, 22).expect("jump");
+        assert_eq!((start.page, end.page), (2, 2));
+        assert!(end.x > start.x + 50.0, "{} vs {}", start.x, end.x);
+    }
+
+    #[test]
+    fn jump_works_where_the_cursor_renders_nothing() {
+        let _guard = preview_test_lock();
+        // After a trailing space, on an empty line, in math, on a heading
+        // marker, after a closing bracket, on a label: all on page 2.
+        let cases: &[(&str, u32, u32)] = &[
+            ("Some text ", 3, 11),
+            ("Para one\n\n\nPara two", 4, 1),
+            ("Inline $x + y$ math", 3, 10),
+            ("= Heading", 3, 1),
+            ("Some #strong[bold] text", 3, 19),
+            ("$ a = b $ <eq>", 3, 13),
+        ];
+        for &(body, line, column) in cases {
+            let jump = jump_at(&on_page_two(body), line, column);
+            assert_eq!(jump.map(|j| j.page), Some(2), "{body:?} at {line}:{column}");
+        }
+    }
+
+    #[test]
+    fn jump_into_a_heading_skips_its_outline_and_header_copies() {
+        let _guard = preview_test_lock();
+        let src = "#set page(header: context {\n  let h = query(selector(heading).before(here()))\n  if h.len() > 0 { h.last().body }\n})\n#outline()\n#pagebreak()\nIntro text\n#pagebreak()\nMore text before\n= Target heading\nBody text\n#pagebreak()\nNext page";
+        // Line 10 is `= Target heading`; cursor inside "Target".
+        let jump = jump_at(src, 10, 5).expect("jump");
+        assert_eq!(
+            jump.page, 3,
+            "the heading itself, not the outline (1) or a header (4)"
+        );
+    }
+
+    #[test]
+    fn preview_jump_matches_the_compile_jump_without_compiling() {
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        assert!(preview_jump(1, 1).is_none(), "nothing compiled yet");
+        let src = on_page_two("Hello wonderful world");
+        let compiled = jump_at(&src, 3, 10).expect("jump");
+        let moved = preview_jump(3, 10).expect("jump without compile");
+        assert_eq!(
+            (moved.page, moved.x, moved.y),
+            (compiled.page, compiled.x, compiled.y)
+        );
+        assert_eq!(preview_jump(1, 1).map(|j| j.page), Some(1));
+    }
+
+    #[test]
+    fn extracted_images_are_referenced_by_hash_and_stored_once() {
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        let page = r#"<svg><image xlink:href="data:image/png;base64,QUJD" width="1"/><image xlink:href="data:image/png;base64,QUJD"/><image xlink:href="data:text/plain,raw"/></svg>"#;
+        let (svg, images) = extract_images(page.to_owned(), "img://x/");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0], images[1], "same image, same hash");
+        let url = format!("img://x/{:032x}", images[0]);
+        assert_eq!(svg.matches(&url).count(), 2);
+        assert!(!svg.contains("base64"), "{svg}");
+        assert!(
+            svg.contains(r#"xlink:href="data:text/plain,raw""#),
+            "non-base64 kept"
+        );
+        let image = preview_image(&format!("{:032x}", images[0])).expect("stored");
+        assert_eq!(
+            (image.mime.as_str(), image.data.as_slice()),
+            ("image/png", &b"ABC"[..])
+        );
+        assert!(preview_image("00").is_none());
+    }
+
+    #[test]
+    fn images_of_rendered_pages_are_extracted() {
+        use base64::Engine;
+        let _guard = preview_test_lock();
+        reset_preview_state();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+            .unwrap();
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("dot.png"), &png).unwrap();
+        let world = create_world_with_root(
+            &dir.path().to_string_lossy(),
+            "#image(\"dot.png\", width: 2cm)",
+        );
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let svg = typst_svg::svg(&doc.pages()[0], &typst_svg::SvgOptions::default());
+        let (svg, images) = extract_images(svg, "img://x/");
+        assert_eq!(images.len(), 1, "typst-svg output format changed? {svg}");
+        let image = preview_image(&format!("{:032x}", images[0])).unwrap();
+        assert_eq!(image.data.as_slice(), png.as_slice());
+    }
+
+    /// The jump must land where Typst itself places content inserted at the
+    /// cursor (a `#metadata` marker), on the visual line of the cursor, not at
+    /// the start of the text node like `typst_ide::jump_from_cursor`: a text
+    /// node spans several wrapped lines, which put the preview lines above.
+    #[test]
+    fn jump_lands_on_the_line_of_the_cursor() {
+        use typst::foundations::Label;
+        use typst::introspection::Introspector;
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let para = "word ".repeat(400);
+        let base = format!("#set page(height: auto)\n{para}");
+        // Cursor after the 300th word, many wrapped lines below the start.
+        let offset = base.len() - para.len() + 300 * 5;
+        let marked = format!(
+            "{}#metadata(none)<probe>{}",
+            &base[..offset],
+            &base[offset..]
+        );
+        let world = create_world_with_root(&root, &marked);
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let label = Label::new(typst::utils::PicoStr::intern("probe")).unwrap();
+        let location = doc
+            .introspector()
+            .query_label(label)
+            .unwrap()
+            .location()
+            .unwrap();
+        let truth = doc.introspector().position(location).expect("position");
+
+        let world = create_world_with_root(&root, &base);
+        let doc: PagedDocument = typst::compile(&world).output.unwrap_or_else(|_| panic!());
+        let source = world.source(world.main()).unwrap();
+        let ours = find_precise_cursor_position(&doc, &source, offset).unwrap();
+        assert_eq!(ours.page, truth.page.get());
+        assert!(
+            (ours.y - truth.point.y.to_pt()).abs() < 1.0,
+            "ours {} vs typst {}",
+            ours.y,
+            truth.point.y.to_pt()
+        );
+        let ide = typst_ide::jump_from_cursor(&doc, &source, offset);
+        assert!(
+            ide.iter()
+                .all(|p| p.point.y.to_pt() < truth.point.y.to_pt() - 50.0),
+            "typst-ide jumps to the node start, lines above"
+        );
+    }
+
+    #[test]
+    fn layout_lists_every_page_with_its_size() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let res = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo", &[]);
+        assert_eq!(res.page_hashes.len(), 2);
+        assert_eq!(res.page_sizes.len(), 2);
+        // Default page: A4 (595.28 x 841.89 pt).
+        let [w, h] = res.page_sizes[0];
+        assert!(
+            (w - 595.28).abs() < 0.1 && (h - 841.89).abs() < 0.1,
+            "{w} x {h}"
+        );
+        assert_ne!(res.page_hashes[0], res.page_hashes[1]);
+    }
+
+    #[test]
+    fn prerendered_pages_are_cached_and_others_are_not_rendered() {
+        let _guard = preview_test_lock();
+        // Other tests compile the same document and may have cached its pages.
+        reset_preview_state();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let res = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo", &[1, 99]);
+        let cache = svg_cache().lock().unwrap_or_else(|p| p.into_inner());
+        let hashes: Vec<u128> = res
+            .page_hashes
+            .iter()
+            .map(|h| u128::from_str_radix(h, 16).unwrap())
+            .collect();
+        assert!(cache.contains_key(&hashes[1]), "visible page prerendered");
+        assert!(
+            !cache.contains_key(&hashes[0]),
+            "off-screen page not rendered"
+        );
+    }
+
+    #[test]
+    fn preview_pages_serves_only_pages_of_the_current_layout() {
+        let _guard = preview_test_lock();
+        let dir = tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let two = "One\n#pagebreak()\nTwo";
+        let first = compile_preview(root.as_deref(), two, &[]);
+
+        let pages = preview_pages(&[
+            (1, first.page_hashes[1].clone()),
+            (0, first.page_hashes[0].clone()),
+        ]);
+        let indices: Vec<usize> = pages.iter().map(|p| p.index).collect();
+        assert_eq!(indices, vec![1, 0]);
+        assert!(pages.iter().all(|p| p.svg.starts_with("<svg")));
+        assert_eq!(pages[0].hash, first.page_hashes[1]);
+
+        // Stale hash, out-of-range index: nothing.
+        assert!(
+            preview_pages(&[(0, "0".repeat(32)), (5, first.page_hashes[0].clone())]).is_empty()
+        );
+
+        // A newer layout supersedes the old hashes of the pages that changed,
+        // unchanged pages keep theirs.
+        let second = compile_preview(root.as_deref(), "One\n#pagebreak()\nTwo!", &[]);
+        assert_eq!(second.page_hashes[0], first.page_hashes[0]);
+        assert!(preview_pages(&[(1, first.page_hashes[1].clone())]).is_empty());
+        assert_eq!(
+            preview_pages(&[(1, second.page_hashes[1].clone())]).len(),
+            1
+        );
     }
 }

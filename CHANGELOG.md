@@ -1,5 +1,77 @@
 # Release Notes
 
+## v1.9.0
+
+### Highlights
+
+- **Large documents stay fluid** : the preview only renders and displays the pages on screen, a 300-page document opens in ~1.6 s instead of ~5 s (and ~100x less data reaches the webview), memory stays around 1 GB instead of growing past 4 GB while typing, and the interface no longer freezes on file, database or bibliography work.
+- **The preview follows the cursor** : while typing (also continuously, without waiting for a pause), when moving the cursor without editing, in math, headings or after a space, at any window zoom, and the edited line stays around the middle of the preview.
+- **Typst panics no longer close the app** : the error is shown in the preview and the next compile starts clean.
+
+### Performance
+
+- **Preview** : a compile returns the page layout only; each preview lays out sized placeholders and fetches the pages it shows, rendered in parallel on all cores and cached by page hash. Pages far off-screen are released, and the external preview window fetches its own pages.
+- **Images** : each image is sent to the preview once, by URL, instead of being embedded in base64 in every page that shows it (~200 KB less per page with an image).
+- **Compilation** : included and imported files are parsed once and updated incrementally, files are checked against the disk once per compile, Typst's memoization keeps the last 2 compiles instead of 30, and fonts and the standard library are warmed up in the background at startup.
+- **Latency** : the delay before a compile follows the measured compile time instead of the document size (a document compiling in ~230 ms waits ~230 ms, not 500 ms), and a compile starts at least every ~0.7 s while typing.
+- **Responsiveness** : about 40 file, database, bibliography, template, theme and font commands run off the UI thread; comment markers are read from Monaco's own tokens; external-change detection compares size and modification time before hashing anything.
+- **Release builds** are optimized for speed (`opt-level = 3`) instead of size.
+
+### Fixes
+
+- **Preview, cursor jump** : a position is found when the cursor is not on text (after a space, on an empty line, in math, on a heading marker, a label or a closing bracket); typing in a heading no longer jumps to the outline or a running header; the jump lands on the right page when the window zoom is not 100 % (WebKitGTK scales `offsetTop` by the webview zoom, which put the preview about a page above at 90 %).
+- **Preview** : a preview that starts empty (external window opened or reloaded, embedded preview restored after the external one) no longer stays blank or misses pages.
+- **Toolbar** : the quick-access toolbar stays on one line in narrow windows instead of wrapping onto 2 to 5 lines; the window can no longer be narrower than 460 px.
+- **External changes** : the IDE's own autosave is no longer reported as an external change while typing.
+- **Projects** : switching projects flushes the previous project's pending autosave before the backend root moves (the last ~800 ms of typing are no longer lost), and opening a folder without a `.typ` file no longer leaves the app unable to save.
+- **File safety** : a move never replaces an existing destination (including hidden files that the tree does not list), imports add a numeric suffix instead of overwriting, and folder copies skip symlinks and refuse to copy a folder into itself.
+- **Bibliography** : values are written brace-delimited (literal quotes are valid BibLaTeX, `""` doubling was not), entry/field names and braces are validated, multi-line values and `@string`/`@comment`/`@preamble` are parsed correctly, and concurrent read-modify-writes are serialized.
+- **Security** : the FS sandbox no longer accepts any folder under `$HOME` or any path containing `..`, the Flatpak portal check resolves the path first, and only picker-granted history entries are re-granted at startup.
+- **Packages** : Typst's own package cache/data directories are reused (including `@local` packages), downloads time out after 30 s, and archives are extracted atomically outside the file-cache lock.
+- **Notes** : project ids are normalized textually (trailing slash, `.`, `//`, `..`) and no longer depend on the folder existing or on symlink resolution, so a project keeps its notes when its folder is temporarily missing (unmounted drive, symlinked parent) and removing the project purges all of them; a one-time migration re-links the notes written by older versions, and an imported configuration is re-linked immediately.
+- **Config** : exports are written atomically.
+- **i18n** : backend errors and native dialog titles follow the UI language instead of being hard-coded in French.
+
+### For developers
+
+- **Benchmark** : `cargo run --release -p core --example bench_preview -- DIR` measures the preview pipeline on a project (first preview, typing, reopening, scrolling, click, PDF export, memory); `crates/core/examples/gen_bench_doc.py` generates a large test document.
+- **Fast local builds** : `./manage.sh build --quick` builds much faster on modest machines (no LTO, parallel codegen, incremental) through `CARGO_PROFILE_RELEASE_*` overrides; published builds keep the full profile.
+- **Tests** : the cursor jump is checked against where Typst itself places a marker inserted at the cursor, and preview cache tests no longer depend on test order.
+- `serde_json` and `regex` are pinned in the core crate, and the wasm demo build output is no longer tracked.
+
+## v1.8.1
+
+### Highlights
+
+- **Faster preview** : only the pages that changed are sent back, stale requests are dropped instead of racing, the last compiled document is reused when the preview is clicked, and the editor buffer is no longer hashed with BigInt maths every two seconds. Large documents stay smooth.
+- **Safer file operations** : template copies are confined to the project roots and written atomically, and package-cache cleanup failures are reported instead of silently swallowed.
+
+### Performance
+
+- **Preview** : only changed pages cross the IPC boundary (the full page-hash list is sent alongside), a newer request supersedes a pending one, and pages render with `content-visibility` and a flat shadow so off-screen pages are skipped.
+- **Compilation** : the last compiled document is reused when the preview is clicked, the Typst world is reused for PDF export when the root matches, and stale SVG cache entries are evicted by reusing the page hashes instead of re-hashing every file.
+- **Editor** : the two-second poll hashes the buffer with 32-bit FNV-1a (`Math.imul`, matching the Rust `file_hash`) instead of BigInt per byte, which removes a visible stall on large documents in WebKitGTK.
+- **Lists** : the seven list filters share a single debounced search helper.
+
+### Fixes
+
+- **Templates** : files are written atomically (temp file + rename), so a crash cannot leave a torn `lib.typ`, and `copy_template_to_project` now goes through the shared root check instead of trusting a frontend-supplied path (an arbitrary directory could be deleted and overwritten).
+- **Preview cache** : the file fingerprint now includes an edge-content sample hash, so a same-length rewrite that keeps the mtime is detected on filesystems with coarse timestamps.
+- **Packages** : a failed `.ok` marker write and the best-effort cleanup calls are logged instead of hidden, and the download cleanup is guarded.
+- **Projects** : trailing path separators are normalised.
+- **Database** : a project's notes are purged with their history entry, mutations fail on rows that vanished, and history is reordered on reopen.
+- **Bibliography** : rewriting a `.bib` file now fails loudly when the file changed underneath.
+- **Frontend** : paste handling no longer fires the text default before the image branch, history and notepad mutations report failures, image paths and figure captions are escaped before being interpolated into Typst source, and a dead CSS class plus a stray HTML attribute were removed.
+- **AppImage** : the previous artifact is kept when the repack fails.
+
+### For developers
+
+- **Layout** : packaging lives under `packaging/` (PKGBUILD in `packaging/aur/`), hooks, scripts and demo under `dev/`, and `RELEASE_NOTES.md` is now `CHANGELOG.md`.
+- **manage.sh** : documented sysexits codes (64-78) with `manage.sh codes`, npm audit status in `info`, clippy and Flatpak manifest path validation in `check`, an offline npm-sources coverage check, a coloured usage screen, and `flatpak-builder-tools` pinned to a commit.
+- **Hooks** : pre-push prints step-by-step progress, blocks a push when the frontend lockfile has vulnerabilities, and post-commit mirrors to the local bare remote in the background.
+- **CI** : actions pinned by commit SHA with a read-only token, superseded runs cancelled, Flatpak builds restricted to release tags (pinned to the commit under test), version consistency verified before publishing, and `SHA256SUMS` published with the artifacts.
+- **Packaging** : the AUR package uses the real source checksums and `cargo build --locked`.
+
 ## v1.8.0
 
 ### Highlights

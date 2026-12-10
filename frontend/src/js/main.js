@@ -170,6 +170,7 @@ async function main() {
     getSourceLength: () => editor.getModel()?.getValueLength() ?? 0,
     onChange: (cb) => editor.onDidChangeModelContent(cb),
     getCursor: () => editor.getPosition(),
+    onCursorChange: (cb) => editor.onDidChangeCursorPosition(cb),
     preview,
     frame,
     onDiagnostics: (diagnostics) => applyMonacoMarkers(editor, diagnostics),
@@ -196,8 +197,9 @@ async function main() {
   // checkbox + toolbar button, both mapped onto the same state.
   initExternalPreviewMode(
     () => {
-      // Refresh the current render target: on enable the new preview window is
-      // (re)compiled, on disable the embedded panel gets the latest content.
+      // Refresh the render target that just became active (new or reloaded
+      // external window, or the embedded preview after closing it): it
+      // compares the new layout with what it shows and fetches what it lacks.
       forceCompile();
     },
     {

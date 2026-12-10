@@ -28,6 +28,13 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
 
   if (relPath === newRelPath) return;
 
+  // Refuse a move onto a name already visible in the tree (the backend also
+  // refuses it, which is what catches hidden files that the tree omits).
+  if (getFiles().some(f => f.relative_path === newRelPath)) {
+    showToast("error", t('file.rename_exists', { name: fileName }));
+    return;
+  }
+
   if (!skipConfirm) {
     const confirmed = await showConfirm({
       title: t('modal.move'),

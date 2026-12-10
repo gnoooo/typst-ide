@@ -809,8 +809,10 @@ dependencies = [
 name = "core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "pdf-extract",
+ "rayon",
  "regex",
  "rusqlite",
  "serde",
@@ -6123,7 +6125,7 @@ dependencies = [
 
 [[package]]
 name = "typst-ide-app"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "ashpd",
  "base64 0.22.1",

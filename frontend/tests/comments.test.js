@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { findKeytagComments } from '../src/js/comments/scan.js';
 import {
+  commentSpansFromModel,
   commentSpansFromText,
   commentSpansFromTokens,
   isCommentToken,
@@ -354,5 +355,60 @@ describe('keytags registry', () => {
     // Invalid input falls back to white.
     expect(getContrastTextColor('red')).toBe('#fff');
     expect(getContrastTextColor('')).toBe('#fff');
+  });
+});
+// ## commentSpansFromModel ##################################################
+
+describe('commentSpansFromModel (model token store)', () => {
+  /**
+   * Fake Monaco model: `spec` is one array per line of [offset, isComment]
+   * tokens, mirroring `model.tokenization.getLineTokens()`.
+   */
+  function fakeModel(lines, spec) {
+    let forced = 0;
+    return {
+      getLineCount: () => lines.length,
+      getLinesContent: () => lines,
+      getValue: () => { throw new Error('the token store path must not serialize the buffer'); },
+      get forced() { return forced; },
+      tokenization: {
+        forceTokenization: (n) => { forced = n; },
+        getLineTokens: (lineNumber) => {
+          const toks = spec[lineNumber - 1];
+          return {
+            getCount: () => toks.length,
+            getStartOffset: (i) => toks[i][0],
+            getStandardTokenType: (i) => (toks[i][1] ? 1 : 0),
+          };
+        },
+      },
+    };
+  }
+
+  it('extracts line and multi-line block comments from the token store', () => {
+    const lines = ['text // TODO: a', '/* FIXME: b', 'still b */', 'plain'];
+    const model = fakeModel(lines, [
+      [[0, false], [5, true]],
+      [[0, true]],
+      [[0, true]],
+      [[0, false]],
+    ]);
+    const spans = commentSpansFromModel(model);
+    expect(spans).toEqual([
+      { line: 1, col: 6, text: '// TODO: a' },
+      { line: 2, col: 1, text: '/* FIXME: b\nstill b */' },
+    ]);
+    expect(model.forced).toBe(4);
+  });
+
+  it('closes an unterminated block when a plain line follows', () => {
+    const lines = ['/* open', 'code'];
+    const model = fakeModel(lines, [[[0, true]], [[0, false]]]);
+    expect(commentSpansFromModel(model).map((s) => s.text)).toEqual(['/* open']);
+  });
+
+  it('falls back to the text scan without a token store', () => {
+    const model = { getValue: () => '// NOTE: x' };
+    expect(commentSpansFromModel(model).map((s) => s.text)).toEqual(['// NOTE: x']);
   });
 });

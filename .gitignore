@@ -16,6 +16,9 @@ frontend/dist/vendor/
 # Tauri generated schemas
 crates/app/gen/
 
+# wasm demo build output (regenerated from crates/typst-as-library/examples/web/src)
+crates/typst-as-library/examples/web/dist/
+
 # Fichiers système
 .DS_Store
 Thumbs.db

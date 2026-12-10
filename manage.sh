@@ -73,6 +73,7 @@ ${BOLD}${CYAN_DIM}Usage:${NC}
   $0 ${BLUE}info${NC}                      Infos du projet (nom, version, cohérence, audit npm, git...)
   $0 ${BLUE}bump${NC} ${YELLOW}<version|type>${NC}       Met à jour la version partout (${GREEN}--dry-run${NC} dispo)
   $0 ${BLUE}check${NC}                     Cohérence des versions + cargo fmt/check + tests npm audit/codes
+                                          options : --no-cargo-check (saute cargo check), --no-cargo (saute tout cargo)
   $0 ${BLUE}test${NC} [${YELLOW}cibles${NC}]             Tests du workspace
                                           ${YELLOW}cibles${NC} : rust | front | all (défaut)
   $0 ${BLUE}build${NC} [${YELLOW}cibles${NC}] [${GREEN}opts${NC}]     Build frontend + bundles Tauri
@@ -84,6 +85,8 @@ ${BOLD}${CYAN_DIM}Usage:${NC}
                                                                                  (Windows y est cross-compilé en MSVC via cargo-xwin)
                                                      ${GREEN}--container-image${NC} ${YELLOW}<image>${NC}   image de base (défaut : ubuntu:22.04)
                                                      ${GREEN}--container-rebuild${NC}         reconstruit l'image de build sans cache
+                                                     ${GREEN}--quick${NC}                     build rapide pour machine modeste (sans LTO,
+                                                                                 codegen parallèle, incrémental ; binaire un peu moins rapide)
   $0 ${BLUE}fix-appimage${NC} [${YELLOW}chemin${NC}]     Rejoue le post-traitement AppImage (docs/appimage.md)
   $0 ${BLUE}flatpak-sources${NC}           Régénère les sources cargo/npm du manifeste Flatpak
   $0 ${BLUE}flatpak-build${NC}             Build + installe le Flatpak + lints (cache target/.flatpak-builder)
@@ -104,6 +107,7 @@ ${BOLD}${CYAN_DIM}Exemples:${NC}
   $0 build windows --container                   ${DIM}# idem mais MSVC via cargo-xwin (parité CI)${NC}
   $0 build appimage,deb,rpm,windows --container  ${DIM}# tout, comme la CI${NC}
   $0 build rust                                  ${DIM}# ancien comportement (frontend + cargo release)${NC}
+  $0 build appimage --quick                      ${DIM}# build local rapide (2 cœurs), pas pour une release publiée${NC}
   $0 clean --dry-run                             ${DIM}# montrer ce qui serait supprimé${NC}
   $0 clean build --yes                           ${DIM}# libérer les intermédiaires cargo${NC}
 
@@ -509,11 +513,15 @@ cmd_bump() {
 }
 
 cmd_check() {
-  local no_cargo_check=false
+  local no_cargo_check=false no_cargo=false
   case "${1:-}" in
     --no-cargo-check) no_cargo_check=true ;;
+    # --no-cargo : ne touche pas à cargo du tout (ni fmt, ni clippy, ni check).
+    # Utile là où la toolchain ou les libs GTK/WebKit ne sont pas installées,
+    # comme le job de publication de la CI : il ne vérifie que versions et packaging.
+    --no-cargo) no_cargo=true; no_cargo_check=true ;;
     "") ;;
-    *) die_code "$EXIT_USAGE" "option inconnue: $1 (seule --no-cargo-check est acceptée)" ;;
+    *) die_code "$EXIT_USAGE" "option inconnue: $1 (seules --no-cargo-check et --no-cargo sont acceptées)" ;;
   esac
   require_file "$APP_CRATE" "$TAURI_CONF" "$PKGBUILD" "$FRONTEND_LOCK"
 
@@ -542,6 +550,11 @@ cmd_check() {
     exit "$EXIT_NOINPUT"
   fi
 
+  if [ "$no_cargo" = true ]; then
+    echo
+    echo "== cargo fmt / clippy / check =="
+    echo "    (omis : --no-cargo, versions et packaging seulement)"
+  else
   echo
   echo "== cargo fmt --all --check =="
   if cargo fmt --version >/dev/null 2>&1; then
@@ -565,6 +578,7 @@ cmd_check() {
   else
     echo "== cargo check --workspace =="
     ( cd "$REPO_ROOT" && cargo check --workspace ) && echo "    cargo check: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    cargo check a échoué"
+  fi
   fi
 
   echo
@@ -689,6 +703,18 @@ windows_prereqs_hint() {
   echo "    Debian : sudo apt install gcc-mingw-w64-x86-64 nsis  puis  rustup target add x86_64-pc-windows-gnu" >&2
 }
 
+# Build rapide (--quick) : surcharge le profil release de Cargo.toml par variables
+# d'environnement (lues par cargo, tauri build et le conteneur). Sans LTO et avec
+# codegen parallèle + incrémental, une recompilation ne reprend que le crate
+# modifié ; le binaire reste en opt-level 3. Les releases publiées (CI) gardent
+# le profil complet du Cargo.toml.
+enable_quick_build() {
+  export CARGO_PROFILE_RELEASE_LTO=off
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+  export CARGO_PROFILE_RELEASE_INCREMENTAL=true
+  echo "== Build rapide (--quick) : LTO désactivée, codegen-units=16, incrémental =="
+}
+
 # Build dans le conteneur de release (voir dev/scripts/build/Containerfile.ubuntu2204
 # et docs/appimage.md). Liste et target sont passés par variables d'environnement.
 build_in_container() {
@@ -733,6 +759,13 @@ build_in_container() {
     -e "BUNDLES=$list"
     -e "TARGET=$target"
     -e "CARGO_TARGET_DIR=/work/target/container"
+  )
+  # --quick : propage la surcharge du profil release dans le conteneur.
+  local v
+  for v in CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_INCREMENTAL; do
+    if [ -n "${!v:-}" ]; then run_args+=(-e "$v=${!v}"); fi
+  done
+  run_args+=(
     -e "DIST_DIR=/work/target/container/dist"
     "$tag"
     bash dev/scripts/build/in-container.sh
@@ -748,6 +781,7 @@ cmd_build() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --container)         use_container=1; shift ;;
+      --quick)             enable_quick_build; shift ;;
       --container-rebuild) rebuild=1; shift ;;
       --container-image)   image="${2:-}"; [ -n "$image" ] || die_code "$EXIT_USAGE" "--container-image attend une valeur"; shift 2 ;;
       --target)            target="${2:-}"; [ -n "$target" ] || die_code "$EXIT_USAGE" "--target attend une valeur"; shift 2 ;;

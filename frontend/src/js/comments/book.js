@@ -13,7 +13,7 @@ import { openModal } from '../modal.js';
 import { wireSearchInput } from '../utils/search.js';
 import { getEditor } from '../editor.js';
 import { findKeytagComments } from './scan.js';
-import { commentSpansFromBuffer } from './tokens.js';
+import { commentSpansFromModel } from './tokens.js';
 import { getKeytags, getContrastTextColor } from './keytags.js';
 import { buildEntryRow } from './entry.js';
 import { openKeytagManager } from './keytag-manager.js';
@@ -108,8 +108,7 @@ export function openCommentBook() {
 
   function refreshEntries() {
     const keytags = getKeytags().filter((kt) => kt.enabled);
-    const text = model.getValue();
-    entries = findKeytagComments(commentSpansFromBuffer(text), keytags);
+    entries = findKeytagComments(commentSpansFromModel(model), keytags);
     rebuild();
   }
 

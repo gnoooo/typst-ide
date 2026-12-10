@@ -27,6 +27,22 @@ function notifyChange() {
     onChangeListeners.forEach(fn => fn(currentProject));
 }
 
+/** Listeners called after the autosave wrote a file: `fn({ path, hash })`. */
+const onSavedListeners = [];
+
+/**
+ * Registers `fn({ path, hash })`, called after every successful autosave with
+ * the FNV-1a hash of the written content (computed by `save_file` in Rust).
+ */
+export function onSaved(fn) {
+    onSavedListeners.push(fn);
+}
+
+/** Whether an autosave is being written right now. */
+export function isSaveInFlight() {
+    return _inFlightSave !== null;
+}
+
 export function getCurrentProject() {
     return currentProject;
 }
@@ -59,6 +75,10 @@ let saveTimer = null;
 let pendingSave = false;
 /** @type {(() => string)|null} */
 let _pendingContentGetter = null;
+/** Promise of the save currently in flight, so a flush can wait for it. */
+let _inFlightSave = null;
+/** Error of the last failed save, reported when a flush blocks a switch. */
+let _lastSaveError = null;
 
 /**
  * Schedule an autosave (debounced, 800 ms).
@@ -84,13 +104,22 @@ export function scheduleAutosave(contentOrGetter) {
  * Save immediately whatever the debounce hasn't written yet.
  * Used before switching project, before a page reload and on pagehide,
  * so the last ~800 ms of typing always reach the disk.
+ * @returns {Promise<boolean>} false when the pending content could not be written
  */
 export async function flushPendingSave() {
-    if (!pendingSave) return;
+    // The debounce may have fired just before the caller asked to switch: its
+    // save is already in flight and must finish (against the still-anchored
+    // project) before we report the flush as done.
+    if (_inFlightSave) await _inFlightSave;
+    if (!pendingSave) return true;
     clearTimeout(saveTimer);
     const content = _pendingContentGetter?.();
     _pendingContentGetter = null;
-    if (content != null) await flushSave(content);
+    // Nothing left to write: the in-flight save we just awaited already owned
+    // the content, so its failure is not retryable here. Report the flush as
+    // incomplete rather than letting the caller switch roots under it.
+    if (content == null) return false;
+    return await flushSave(content);
 }
 
 // Best-effort save when the window is closed/reloaded: the invoke races the
@@ -108,23 +137,47 @@ async function draftFilePath() {
     return `${dir}/draft.typ`;
 }
 
-async function flushSave(content) {
+/**
+ * Starts a save and tracks it so `flushPendingSave` can wait for it.
+ * @returns {Promise<boolean>} whether the content reached the disk
+ */
+function flushSave(content) {
+    if (!pendingSave) return Promise.resolve(true);
+    const run = saveNow(content);
+    _inFlightSave = run;
+    const clear = () => { if (_inFlightSave === run) _inFlightSave = null; };
+    run.then(clear, clear);
+    return run;
+}
+
+async function saveNow(content) {
     const proj = currentProject;
-    if (!pendingSave) return;
-    // Without a project the scratch content goes to {app-data}/draft.typ instead.
-    const filePath = proj ? `${proj.path}/${proj.typFile}` : await draftFilePath();
     try {
-        await invoke('save_file', { path: filePath, content });
+        // Without a project the scratch content goes to {app-data}/draft.typ instead.
+        const filePath = proj ? `${proj.path}/${proj.typFile}` : await draftFilePath();
+        const hash = await invoke('save_file', { path: filePath, content });
+        if (typeof hash === 'string') {
+            onSavedListeners.forEach(fn => fn({ path: filePath, hash }));
+        }
         // Don't clear a pendingSave scheduled by a newer project while this stale save for the previous one was in flight.
         if (proj ? currentProject === proj : currentProject === null) {
             pendingSave = false;
             notifySaveIndicator(false);
         }
+        return true;
     } catch (err) {
+        _lastSaveError = err;
         if (proj) showToast('error', t('project.save_error', { error: err }));
         // Retry on next keystroke via scheduleAutosave (which restarts the debounce).
         // The unsaved indicator stays "unsaved" because pendingSave is still true.
         // A failed draft save stays silent: the content is still in the editor buffer.
+        // Keep the failed content available for a later flush (project switch,
+        // pagehide): dropping the getter here would lose it silently. Only when
+        // no newer edit is already pending, otherwise the newer content wins.
+        if ((proj ? currentProject === proj : currentProject === null) && _pendingContentGetter == null) {
+            _pendingContentGetter = () => content;
+        }
+        return false;
     }
 }
 
@@ -181,15 +234,36 @@ export function notifySaveIndicator(unsaved) {
 /**
  * @param {{ name, path, typ_file, content }} info
  * @param {(content: string) => void} setEditorContent
+ * @returns {Promise<boolean>} whether the project was actually switched
  */
 async function loadProject(info, setEditorContent) {
     // Write the previous project's pending autosave first: the editor still
     // holds its content and `flushSave` must capture the old `currentProject`.
-    await flushPendingSave();
+    // Abort the switch when that save failed: the backend root must not change
+    // while the old project still has unwritten content, otherwise the editor
+    // would be swapped and the edits lost. `flushSave` already reported the
+    // error and kept the content pending for the next retry.
+    // A failed scratch-draft save is silent while typing (no toast), so say
+    // why the switch was refused instead of doing nothing visible.
+    if (!(await flushPendingSave())) {
+        if (!currentProject) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
+        return false;
+    }
+    // Anchor the new project only now: the backend allows writes only inside
+    // the anchored root, so switching it before the flush above would make the
+    // pending save of the OLD project fail. `activate_project` re-validates
+    // the picker grant server-side; if it fails, keep the old project active
+    // (its save already succeeded) instead of showing the new content.
+    try {
+        await invoke('activate_project', { dirPath: info.path });
+    } catch (err) {
+        showToast('error', t('project.open_error', { error: err }));
+        return false;
+    }
     // Previous state was project-less: drop the scratch draft once its content has either moved into the
     // new project (createNewProject seeds it with the editor content) or been replaced by opening one,
-    // otherwise it would resurrect on the next project-less startup. Awaited right after flushPendingSave(),
-    // so the clear cannot race the flush already completed above.
+    // otherwise it would resurrect on the next project-less startup. Done only after a successful
+    // activation, so a failed switch keeps the draft for the next startup.
     if (!currentProject) {
         try {
             await invoke('save_file', { path: await draftFilePath(), content: '' });
@@ -212,6 +286,7 @@ async function loadProject(info, setEditorContent) {
     notifyChange();
     unsavedBtnUpdate();
     openProjectBtnUpdate();
+    return true;
 }
 
 // ## Public API ####################################################
@@ -242,11 +317,13 @@ export async function createNewProject(setEditorContent, content = '') {
 
     try {
         const projectPath = await invoke('create_project', { name, basePath, content });
-        await loadProject(
+        const switched = await loadProject(
             { name, path: projectPath, typ_file: 'main.typ', content: content },
             setEditorContent,
         );
-        showToast('success', t('project.created', { name }));
+        // loadProject already reported the activation error and kept the old
+        // project active: do not claim the new one was created/opened.
+        if (switched) showToast('success', t('project.created', { name }));
     } catch (err) {
         showToast('error', t('project.create_error', { error: err }));
     }
@@ -262,8 +339,8 @@ export async function openProject(setEditorContent) {
 
     try {
         const info = await invoke('open_project', { dirPath });
-        await loadProject(info, setEditorContent);
-        showToast('success', t('project.opened', { name: info.name }));
+        const switched = await loadProject(info, setEditorContent);
+        if (switched) showToast('success', t('project.opened', { name: info.name }));
     } catch (err) {
         showToast('error', t('project.open_error', { error: err }));
     }
@@ -272,7 +349,7 @@ export async function openProject(setEditorContent) {
 export async function openProjectFromPath(dirPath, setEditorContent) {
     try {
         const info = await invoke('open_project', { dirPath });
-        await loadProject(info, setEditorContent);
+        if (!(await loadProject(info, setEditorContent))) return false;
         showToast('success', t('project.opened', { name: info.name }));
         return true;
     } catch (err) {

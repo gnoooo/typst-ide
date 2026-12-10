@@ -13,7 +13,7 @@ pub struct ProjectBibFile {
     pub path: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_bib_file_if_missing(app: tauri::AppHandle, filepath: &str) -> Result<bool, String> {
     let filepath = super::fs::canonical_str(check_in_roots(&app, filepath)?)?;
     let out = bibliography::create_bib_file_if_missing(&filepath);
@@ -25,7 +25,7 @@ pub fn create_bib_file_if_missing(app: tauri::AppHandle, filepath: &str) -> Resu
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn parse_bib_file(
     app: tauri::AppHandle,
     filepath: &str,
@@ -34,7 +34,7 @@ pub fn parse_bib_file(
     bibliography::parse_bib_file(&filepath).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_entry_to_bib(
     app: tauri::AppHandle,
     filepath: &str,
@@ -59,7 +59,7 @@ pub fn add_entry_to_bib(
 /// Lists the .bib files of the project (fresh scan of the fs, sorted by name).
 /// This replaces the old database-backed list: it is called on every opening
 /// of the bibliography window, so the list always matches the disc.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_project_bibliographies(
     app: tauri::AppHandle,
     project_path: &str,
@@ -87,7 +87,7 @@ fn io_err_to_string(e: std::io::Error) -> Result<bool, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn replace_whole_bib_source(
     app: tauri::AppHandle,
     filepath: &str,
@@ -101,7 +101,7 @@ pub fn replace_whole_bib_source(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_whole_bib_source(
     app: tauri::AppHandle,
     filepath: &str,
@@ -114,7 +114,7 @@ pub fn delete_whole_bib_source(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_bib_source_value(
     app: tauri::AppHandle,
     filepath: &str,

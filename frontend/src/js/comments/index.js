@@ -13,7 +13,7 @@
 
 import { getKeytags, onChange } from './keytags.js';
 import { findKeytagComments } from './scan.js';
-import { commentSpansFromBuffer } from './tokens.js';
+import { commentSpansFromModel } from './tokens.js';
 import { applyHighlights, clearHighlights, refreshKeytagStyles } from './highlights.js';
 
 const RESCAN_DEBOUNCE_MS = 200;
@@ -25,8 +25,7 @@ const RESCAN_DEBOUNCE_MS = 200;
  */
 function getCommentEntries(model) {
   if (!model) return [];
-  const text = model.getValue();
-  return findKeytagComments(commentSpansFromBuffer(text), getKeytags());
+  return findKeytagComments(commentSpansFromModel(model), getKeytags());
 }
 
 /**

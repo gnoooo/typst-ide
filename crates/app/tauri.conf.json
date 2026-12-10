@@ -1,9 +1,14 @@
 {
     "$schema": "https://tauri.app/schemas/config-schema.json",
     "productName": "Typst IDE",
-    "version": "1.8.1",
+    "version": "1.9.0",
     "identifier": "io.github.gnoooo.typst-ide",
     "build": {
+        "beforeDevCommand": {
+            "script": "npm run build",
+            "cwd": "../../frontend",
+            "wait": true
+        },
         "beforeBuildCommand": {
             "script": "npm run build",
             "cwd": "../../frontend"
@@ -16,11 +21,13 @@
             {
                 "title": "Typst IDE",
                 "width": 1200,
-                "height": 800
+                "height": 800,
+                "minWidth": 460,
+                "minHeight": 360
             }
         ],
         "security": {
-            "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost"
+            "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: typst-img: http://typst-img.localhost; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost"
         }
     },
     "plugins": {
