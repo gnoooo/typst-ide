@@ -6,7 +6,7 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, catch_panic,
+    ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, Sources, catch_panic,
     invalidate_preview_file_cache, preview_image, preview_jump as compiler_preview_jump,
     preview_pages as compiler_preview_pages, resolve_click,
 };
@@ -20,6 +20,30 @@ pub struct CursorPos {
     column: u32,
 }
 
+/// A project file shown in the editor instead of the main file, with its
+/// (possibly unsaved) content. Its path is project-relative: it is resolved
+/// inside the compile root like any `#include`, so it cannot widen the sandbox.
+#[derive(serde::Deserialize, Clone)]
+pub struct ActiveFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// Sources of a compile, from the invoke arguments.
+pub fn sources<'a>(
+    main_path: &'a Option<String>,
+    source: &'a str,
+    active: &'a Option<ActiveFile>,
+) -> Sources<'a> {
+    Sources {
+        main_path: main_path.as_deref(),
+        main: source,
+        active: active
+            .as_ref()
+            .map(|a| (a.path.as_str(), a.content.as_str())),
+    }
+}
+
 /// Compiles Typst source code and returns the preview layout (page hashes and
 /// sizes, cursor position). The SVG of the pages is fetched afterwards with
 /// `preview_pages`, only for the pages a preview shows.
@@ -28,11 +52,15 @@ pub struct CursorPos {
 /// `prerender` lists the pages the caller shows: they are rendered right away.
 /// The compile root is the Rust-anchored project root when a project is open,
 /// otherwise the app data directory: the invoke arguments are not consulted.
+/// `source` is the main file (`main_path`, `main.typ` by default); `active` is
+/// the other file shown in the editor, `cursor` is in it when given.
 #[tauri::command]
 pub async fn render_preview<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, CompileState>,
     source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
     cursor: Option<CursorPos>,
     prerender: Option<Vec<usize>>,
 ) -> Result<PreviewResult, Vec<DiagnosticInfo>> {
@@ -41,7 +69,9 @@ pub async fn render_preview<R: Runtime + 'static>(
     let (tx, rx) = oneshot::channel();
     let request = CompileRequest {
         root,
+        main_path,
         source,
+        active: active.map(|a| (a.path, a.content)),
         cursor: cur,
         prerender: prerender.unwrap_or_default(),
         result_tx: tx,
@@ -51,6 +81,7 @@ pub async fn render_preview<R: Runtime + 'static>(
             severity: "error".into(),
             message: i18n::t("backend.preview.worker_not_running"),
             hints: vec![],
+            path: None,
             line: None,
             column: None,
             end_line: None,
@@ -62,6 +93,7 @@ pub async fn render_preview<R: Runtime + 'static>(
             severity: "error".into(),
             message: i18n::t("backend.preview.result_dropped"),
             hints: vec![],
+            path: None,
             line: None,
             column: None,
             end_line: None,
@@ -94,11 +126,12 @@ pub async fn preview_pages(pages: Vec<PageRequest>) -> Vec<RenderedPage> {
 
 /// Preview position of the editor cursor in the last compiled document,
 /// without compiling: the preview follows cursor moves that are not edits
-/// (arrows, clicks, search). `None` before the first successful compile.
+/// (arrows, clicks, search). `None` before the first successful compile, or
+/// when it was made for another file than `path` (the file of the cursor).
 #[tauri::command]
-pub async fn preview_jump(cursor: CursorPos) -> Option<JumpPos> {
+pub async fn preview_jump(cursor: CursorPos, path: Option<String>) -> Option<JumpPos> {
     tauri::async_runtime::spawn_blocking(move || {
-        catch_panic(|| compiler_preview_jump(cursor.line_number, cursor.column))
+        catch_panic(|| compiler_preview_jump(path.as_deref(), cursor.line_number, cursor.column))
             .ok()
             .flatten()
     })
@@ -134,13 +167,16 @@ pub async fn invalidate_file_cache(path: Option<String>) {
 pub async fn resolve_preview_click<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
     source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
     page: usize,
     x: f64,
     y: f64,
 ) -> Option<ClickResult> {
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        catch_panic(|| resolve_click(root.as_deref(), &source, page, x, y))
+        let sources = sources(&main_path, &source, &active);
+        catch_panic(|| resolve_click(root.as_deref(), sources, page, x, y))
             .ok()
             .flatten()
     })

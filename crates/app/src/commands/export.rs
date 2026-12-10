@@ -1,5 +1,6 @@
 // PDF export commands
 
+use crate::commands::preview::{ActiveFile, sources};
 use typst_ide_core::compiler::{catch_panic, compile_to_pdf};
 
 use crate::commands::project_paths::compile_root;
@@ -71,7 +72,8 @@ mod tests {
     }
 }
 
-/// Compiles `source` to PDF and writes it to the Rust-anchored export path (set by `pick_pdf_path`).
+/// Compiles `source` (the main file, plus the `active` editor file, see
+/// `render_preview`) to PDF and writes it to the Rust-anchored export path (set by `pick_pdf_path`).
 /// Neither the destination nor the compile root comes from the frontend: a forged invoke cannot
 /// choose where to write, nor widen the read sandbox (the invoke arguments are not consulted).
 /// The root matches the preview's (`compile_root`): the anchored project when one is open,
@@ -80,6 +82,8 @@ mod tests {
 pub async fn export_pdf<R: Runtime + 'static>(
     app: tauri::AppHandle<R>,
     source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
 ) -> Result<(), String> {
     let dest = {
         let state = app.state::<PdfExportPathState>();
@@ -93,7 +97,8 @@ pub async fn export_pdf<R: Runtime + 'static>(
     };
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), &source))
+        let sources = sources(&main_path, &source, &active);
+        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), sources))
             .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
         typst_ide_core::fs::write_atomic(dest, &bytes).map_err(|e| e.to_string())
     })

@@ -82,6 +82,10 @@ pub struct TypstWrapperWorld {
     /// The content of a source.
     source: Source,
 
+    /// Another project file open in the editor, served from its unsaved
+    /// editor content instead of the disk (see [`Self::set_overlay`]).
+    overlay: Option<Source>,
+
     /// The standard library.
     library: LazyHash<Library>,
 
@@ -124,6 +128,7 @@ impl TypstWrapperWorld {
             root,
             font_store: font_store.clone(),
             source: Source::detached(source),
+            overlay: None,
             time: time::OffsetDateTime::now_utc(),
             package_cache: package_cache_dir(),
             package_data: package_data_dir(),
@@ -158,6 +163,47 @@ impl TypstWrapperWorld {
         self.begin_compile();
     }
 
+    /// Replaces the main source, making `path` (project-relative, e.g.
+    /// `chapters/main.typ`) the main file. Keeps the `FileId` (and thus
+    /// comemo's memoization) when the main file did not change.
+    /// Relative paths in the main file are resolved from its directory.
+    pub fn set_main(&mut self, path: &str, content: &str) -> FileResult<()> {
+        let id = project_file_id(path)?;
+        if id == self.source.id() {
+            self.source.replace(content);
+        } else {
+            self.source = Source::new(id, content.to_owned());
+        }
+        self.time = time::OffsetDateTime::now_utc();
+        self.begin_compile();
+        Ok(())
+    }
+
+    /// Serves the project file `path` from `content` (the unsaved editor
+    /// buffer) instead of the disk, or stops doing so with `None`. Only one
+    /// file is overlaid at a time: the other files are saved before the editor
+    /// switches away from them. The overlay of the main file is ignored (the
+    /// main source already is the editor content).
+    pub fn set_overlay(&mut self, overlay: Option<(&str, &str)>) -> FileResult<()> {
+        let Some((path, content)) = overlay else {
+            self.overlay = None;
+            return Ok(());
+        };
+        let id = project_file_id(path)?;
+        if id == self.source.id() {
+            self.overlay = None;
+            return Ok(());
+        }
+        match &mut self.overlay {
+            // Same file: update in place so the `FileId` and comemo stay warm.
+            Some(source) if source.id() == id => {
+                source.replace(content);
+            }
+            slot => *slot = Some(Source::new(id, content.to_owned())),
+        }
+        Ok(())
+    }
+
     /// Resets the file cache (imported files).
     /// Call this when the project root changes or when files on disk may have changed.
     pub fn reset_files(&mut self) {
@@ -175,6 +221,21 @@ impl TypstWrapperWorld {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&id);
+    }
+}
+
+/// `FileId` of a project file from its project-relative path (`a/b.typ`, a
+/// leading `/` is accepted). Paths escaping the project root are rejected.
+pub fn project_file_id(path: &str) -> FileResult<FileId> {
+    let vpath = VirtualPath::new(path).map_err(|_| FileError::AccessDenied)?;
+    Ok(RootedPath::new(typst::syntax::VirtualRoot::Project, vpath).intern())
+}
+
+/// Project-relative path of a project file (`None` for package files).
+pub fn project_path_of(id: FileId) -> Option<String> {
+    match id.root() {
+        typst::syntax::VirtualRoot::Project => Some(id.vpath().get_without_slash().to_owned()),
+        typst::syntax::VirtualRoot::Package(_) => None,
     }
 }
 
@@ -568,13 +629,23 @@ impl typst::World for TypstWrapperWorld {
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.source.id() {
             Ok(self.source.clone())
+        } else if let Some(overlay) = self.overlay.as_ref().filter(|o| o.id() == id) {
+            Ok(overlay.clone())
         } else {
             self.file_source(id)
         }
     }
 
     /// Accessing a specified file (non-file).
+    /// The main file and the overlaid file are served from the editor content,
+    /// like their source (e.g. `read("chapter.typ")`).
     fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id == self.source.id() {
+            return Ok(Bytes::from_string(self.source.text().to_owned()));
+        }
+        if let Some(overlay) = self.overlay.as_ref().filter(|o| o.id() == id) {
+            return Ok(Bytes::from_string(overlay.text().to_owned()));
+        }
         self.file_bytes(id)
     }
 

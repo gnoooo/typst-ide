@@ -216,6 +216,8 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.state::<CompileState>(),
         "Hello world".into(),
         None,
+        None,
+        None,
         Some(vec![0]),
     );
     let layout = tauri::async_runtime::block_on(result)
@@ -228,6 +230,8 @@ fn preview_compiles_valid_source_and_diagnostics_for_bad_source() {
         app.handle().clone(),
         app.state::<CompileState>(),
         "#let : not valid".into(),
+        None,
+        None,
         None,
         None,
     ));
@@ -278,6 +282,8 @@ fn preview_picks_up_image_rewritten_externally() {
             app.handle().clone(),
             app.state::<CompileState>(),
             source.clone(),
+            None,
+            None,
             None,
             None,
         ));
@@ -361,6 +367,8 @@ fn preview_without_project_compiles_with_the_app_data_dir_root() {
         handle.clone(),
         app.state::<CompileState>(),
         "Hello world".into(),
+        None,
+        None,
         None,
         None,
     ));
