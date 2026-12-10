@@ -199,10 +199,14 @@
     align-items: center;
     justify-content: center;
     padding: 4px 6px;
+    gap: 3px;
 }
+/* The glyph has ~6 px of blank on each side: -5 px keeps the chevron about
+   as far from the right edge as "#" is from the left one, closed (> narrow)
+   and open (v wider) alike. */
 #structures-btn-icon {
     font-size: 18px;
-    margin-right: -6px;
+    margin-right: -5px;
     transition: 0.2s;
 }
 .structures-btn-icon-rotate {

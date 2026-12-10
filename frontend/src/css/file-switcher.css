@@ -21,7 +21,9 @@
     height: 28px;
     min-height: 28px;
     max-height: 28px;
-    padding: 0 6px 0 8px;
+    /* Left padding + the file icon's side bearing ≈ right padding + the
+       chevron's (same chevron as the structures button). */
+    padding: 0 6px 0 5px;
     max-width: 220px;
     font-size: 12px;
     line-height: 1;
@@ -37,8 +39,9 @@
 }
 
 #file-switcher .file-switcher-chevron {
-    font-size: 17px;
-    transition: transform 0.15s;
+    font-size: 18px;
+    margin-right: -5px;
+    transition: 0.2s;
 }
 
 /* The preview shows the open file alone (not the main file). */
@@ -52,7 +55,7 @@
 }
 
 #file-switcher.open .file-switcher-chevron {
-    transform: rotate(180deg);
+    transform: rotate(90deg);
 }
 
 .file-switcher-name {
