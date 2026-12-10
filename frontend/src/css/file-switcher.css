@@ -1,18 +1,35 @@
 /* #################################################################
    File switcher (toolbar dropdown, Ctrl+P), see js/file-switcher.js
    ################################################################# */
+#file-switcher {
+    display: flex;
+    align-items: center;
+}
+
 #file-switcher[hidden] {
     display: none;
 }
 
+/* Same box as the other toolbar buttons (.tool-btn, 28 px): .menu-trigger
+   brings its own padding/font-size, and the icon glyphs must not grow the
+   line box in WebKitGTK. */
 #file-switcher-btn {
     display: flex;
     align-items: center;
     gap: 4px;
+    box-sizing: border-box;
+    height: 28px;
+    min-height: 28px;
+    max-height: 28px;
     padding: 0 6px 0 8px;
     max-width: 220px;
     font-size: 12px;
+    line-height: 1;
     color: var(--btn-tool-text);
+}
+
+#file-switcher-btn .material-symbols-outlined {
+    line-height: 1;
 }
 
 #file-switcher .file-switcher-icon {
@@ -23,6 +40,8 @@
     font-size: 17px;
     transition: transform 0.15s;
 }
+
+
 
 #file-switcher.open .file-switcher-chevron {
     transform: rotate(180deg);
@@ -35,10 +54,10 @@
     min-width: 0;
 }
 
-/* Editing another file than the main one: the button says so. */
-#file-switcher.file-switcher--other #file-switcher-btn {
-    border-color: var(--accent-hover);
-    box-shadow: inset 0 -2px 0 var(--accent-hover);
+/* Editing another file than the main one: the icon says so (colour only,
+   the button keeps the outline of its neighbours). */
+#file-switcher.file-switcher--other .file-switcher-icon {
+    color: var(--color-link);
 }
 
 .file-switcher-dot {
