@@ -13,7 +13,12 @@ const { invoke } = window.__TAURI__.core;
 
 // ## Current project state ########################################
 
-/** @type {{ name: string, path: string, typFile: string } | null} */
+/**
+ * `typFile` is the project's main file (project-relative): the one compiled
+ * and exported. The editor may show another file of the project (see
+ * workspace.js), the autosave then writes that file.
+ * @type {{ name: string, path: string, typFile: string } | null}
+ */
 let currentProject = null;
 
 /** Listeners called when a project is loaded/changed */
@@ -75,6 +80,14 @@ let saveTimer = null;
 let pendingSave = false;
 /** @type {(() => string)|null} */
 let _pendingContentGetter = null;
+/** Project-relative file the pending content belongs to (null: main file). */
+let _pendingPath = null;
+/**
+ * Bumped by every `scheduleAutosave`. A save only clears the pending state it
+ * wrote: content typed while it was in flight stays pending (and is written
+ * by the next debounce) instead of being dropped as "already saved".
+ */
+let _saveSeq = 0;
 /** Promise of the save currently in flight, so a flush can wait for it. */
 let _inFlightSave = null;
 /** Error of the last failed save, reported when a flush blocks a switch. */
@@ -85,10 +98,26 @@ let _lastSaveError = null;
  * Accepts a getter function instead of the content string so that
  * editor.getValue() is deferred to when the debounce actually fires.
  * This prevents a full-buffer serialization on every keystroke.
+ *
+ * `relPath` is the project file the content belongs to (the main file when
+ * omitted), captured now: switching files before the debounce fires never
+ * writes one file's content into another. The editor flushes before
+ * switching files anyway (see workspace.js); if content of another file is
+ * still pending here, it is written right away instead of being replaced.
  * @param {(() => string)|string} contentOrGetter - Content getter or content string
+ * @param {string|null} [relPath] - Project-relative file (null: main file)
  */
-export function scheduleAutosave(contentOrGetter) {
+export function scheduleAutosave(contentOrGetter, relPath = null) {
+    if (pendingSave && _pendingPath !== relPath) {
+        clearTimeout(saveTimer);
+        const previous = _pendingContentGetter?.();
+        const previousPath = _pendingPath;
+        _pendingContentGetter = null;
+        if (previous != null) flushSave(previous, previousPath);
+    }
     pendingSave = true;
+    _saveSeq++;
+    _pendingPath = relPath;
     _pendingContentGetter = typeof contentOrGetter === 'function'
         ? contentOrGetter
         : () => contentOrGetter;
@@ -96,8 +125,22 @@ export function scheduleAutosave(contentOrGetter) {
     saveTimer = setTimeout(() => {
         const content = _pendingContentGetter?.();
         _pendingContentGetter = null;
-        if (content != null) flushSave(content);
+        if (content != null) flushSave(content, _pendingPath);
     }, 800);
+}
+
+/**
+ * Drops the pending autosave of `relPath` (a file that was just deleted:
+ * writing it would bring it back). Other files' pending content is kept.
+ * @param {string} relPath - Project-relative path, or folder prefix
+ */
+export function discardPendingSave(relPath) {
+    if (!pendingSave || _pendingPath == null) return;
+    if (_pendingPath !== relPath && !_pendingPath.startsWith(relPath + '/')) return;
+    clearTimeout(saveTimer);
+    _pendingContentGetter = null;
+    pendingSave = false;
+    notifySaveIndicator(false);
 }
 
 /**
@@ -119,7 +162,7 @@ export async function flushPendingSave() {
     // the content, so its failure is not retryable here. Report the flush as
     // incomplete rather than letting the caller switch roots under it.
     if (content == null) return false;
-    return await flushSave(content);
+    return await flushSave(content, _pendingPath);
 }
 
 // Best-effort save when the window is closed/reloaded: the invoke races the
@@ -141,26 +184,27 @@ async function draftFilePath() {
  * Starts a save and tracks it so `flushPendingSave` can wait for it.
  * @returns {Promise<boolean>} whether the content reached the disk
  */
-function flushSave(content) {
+function flushSave(content, relPath = null) {
     if (!pendingSave) return Promise.resolve(true);
-    const run = saveNow(content);
+    const run = saveNow(content, relPath, _saveSeq);
     _inFlightSave = run;
     const clear = () => { if (_inFlightSave === run) _inFlightSave = null; };
     run.then(clear, clear);
     return run;
 }
 
-async function saveNow(content) {
+async function saveNow(content, relPath, seq) {
     const proj = currentProject;
     try {
         // Without a project the scratch content goes to {app-data}/draft.typ instead.
-        const filePath = proj ? `${proj.path}/${proj.typFile}` : await draftFilePath();
+        const filePath = proj ? `${proj.path}/${relPath ?? proj.typFile}` : await draftFilePath();
         const hash = await invoke('save_file', { path: filePath, content });
         if (typeof hash === 'string') {
             onSavedListeners.forEach(fn => fn({ path: filePath, hash }));
         }
-        // Don't clear a pendingSave scheduled by a newer project while this stale save for the previous one was in flight.
-        if (proj ? currentProject === proj : currentProject === null) {
+        // Don't clear a pendingSave scheduled by a newer project while this stale save for the previous one was in flight,
+        // nor content typed meanwhile (a newer `scheduleAutosave`): the next debounce writes it.
+        if ((proj ? currentProject === proj : currentProject === null) && seq === _saveSeq) {
             pendingSave = false;
             notifySaveIndicator(false);
         }
@@ -176,6 +220,7 @@ async function saveNow(content) {
         // no newer edit is already pending, otherwise the newer content wins.
         if ((proj ? currentProject === proj : currentProject === null) && _pendingContentGetter == null) {
             _pendingContentGetter = () => content;
+            _pendingPath = relPath;
         }
         return false;
     }
