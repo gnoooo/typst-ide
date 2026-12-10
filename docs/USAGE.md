@@ -1,0 +1,166 @@
+# Usage
+
+<p align="center">
+  <a href="../README.md">README</a> · <a href="INSTALL.md">Install</a> · <strong>Usage</strong> · <a href="CONFIGURATION.md">Configuration</a>
+</p>
+<p align="center">
+  <a href="ARCHITECTURE.md">Architecture</a> · <a href="TROUBLESHOOTING.md">Troubleshooting</a> · <a href="DEVELOPMENT.md">Development</a> · <a href="../CHANGELOG.md">Changelog</a>
+</p>
+
+## A first session
+
+![First open](images/walkthrought1.gif)
+
+The editor is on the left, the preview on the right. Start typing and the
+preview updates as you type.
+
+![Typing](images/walkthrought2.gif)
+
+Two buttons blink at the top left until a project is open:
+
+- **Blue (new project)**: asks for a name and a folder, and creates the
+  project there. What you have typed so far is saved into it.
+- **Orange (open a project)**: opens the project history, where you pick a
+  recent project or add an existing folder.
+
+Once a project is open the buttons stop blinking. Typing is then saved
+automatically, a moment (800 ms) after you stop. The **Help > Open tutorial**
+menu shows an interactive tour of the interface.
+
+## Projects
+
+A project is a folder with a main `.typ` file (`main.typ` for new projects).
+Everything else in it (chapters, images, `.bib` files, fonts) is reachable
+from the document with normal Typst paths, so the same folder compiles with
+the Typst CLI or on Typst.app.
+
+- **Project history** (orange button): search, open, rename or remove recent
+  projects. A project whose folder moved can be relocated.
+- **Project files** (folder button, or **Edit > Manage project files**): browse
+  the folder, create, rename, move, import and delete files. Moving or
+  renaming a file updates the open editors.
+- **External changes**: when a file shown in the editor is modified by another
+  program, two buttons appear in the toolbar to reload it or to keep your
+  version and overwrite it.
+
+## Multi-file projects
+
+Large documents are often split with `#include`:
+
+```typst
+// main.typ
+#include "chapters/intro.typ"
+#include "chapters/method.typ"
+```
+
+The file button in the toolbar (it shows the name of the file in the editor)
+opens the list of the project's `.typ` files. `Ctrl+P` opens it from anywhere,
+and it is also in Monaco's command palette (`F1`). Type a few letters to
+filter, pick with the arrows and `Enter`.
+
+| Mark | Meaning |
+|---|---|
+| ✓ | the file shown in the editor |
+| `main` | the main file, the one compiled and exported |
+| 👁 | the file the preview shows |
+| ● | changes not saved yet |
+| red icon | the last compile reported an error in this file |
+
+The preview keeps compiling the main file whatever the editor shows, with the
+unsaved content of the file being edited, so a chapter is always seen in its
+real context. Each file keeps its own undo history, cursor and scroll position.
+Errors are underlined in the file they are in, and a click in the preview
+opens the file it came from.
+
+**Preview the open file alone**: the checkbox at the bottom of the list makes
+the preview compile the file in the editor as a document of its own. This is
+handy for a chapter that is slow to reach in the full document. That file does
+not see what `main.typ` defines (`#set` and `#show` rules, variables, imports),
+so it may look different or report errors. The choice is remembered per
+project. The PDF export always compiles the main file.
+
+## Preview
+
+- **Follows the cursor**: the part you are editing, or move the cursor to,
+  stays around the middle of the preview.
+- **Click to jump**: a click on the preview moves the cursor to the matching
+  source, opening the right file in a multi-file project.
+- **Only what is on screen is rendered**, so long documents stay fluid.
+- **Zoom**: the `-`, `+` and percentage field in the toolbar zoom the preview.
+- **Separate window**: **View > Preview in a separate window** (or the
+  toolbar button) moves the preview to its own window, handy on a second
+  screen.
+- **Auto-compile**: on by default (**View > Auto-compile**). Off, compile with
+  `Ctrl+R`.
+
+## Console and errors
+
+Errors and warnings are underlined in the editor and listed in the compilation
+console (`Ctrl+E`). Each message names its line, and its file when it is not
+the main file. **View > Show console on error** opens it automatically, and
+**View > Ignore errors** lists terms for errors that should not open it.
+
+## Exporting a PDF
+
+`Ctrl+S` (or the save button) exports the main file to PDF. The first export
+asks for a destination, the next ones reuse it. **File > Export PDF as...**
+picks another one.
+
+## Writing helpers
+
+- **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar
+  buttons. They wrap the selection.
+- **Structures** (`#` button): builders for a table, a grid, a rectangle and
+  an image with caption, with dimensions, alignment, borders and fill.
+- **Bibliography** (**Edit > Manage bibliographies**): edit the entries of the
+  project's `.bib` files in a form, without writing BibLaTeX by hand.
+- **Templates** (**Edit > Manage templates**): save reusable templates (`lib.typ`, an example, images) and
+  copy them into a project.
+- **Images**: paste an image from the clipboard to add it to the project and
+  insert it at the cursor.
+
+## Notepad
+
+The notepad (toolbar button, or **Edit > Open notepad**) keeps snippets you
+reuse: an `@import` line, a function, a document skeleton. Notes have two
+scopes:
+
+- **Global**: available in every project.
+- **Project**: only in the current project.
+
+Notes can be searched, previewed, edited and deleted.
+
+## Markers
+
+Typst IDE recognizes special comments, called markers, such as
+`// TODO: fix this` or `/* FIXME: ... */`. Five come by default (TODO, NOTE,
+COMMENT, FIXME, WARNING), and each has a keyword, a label and a color you can
+change in **Edit > Manage markers**.
+
+Marker lines are highlighted in the editor, with a dot in the gutter and a
+stripe in the scrollbar. The **marker book** (`Ctrl+Alt+M`, or the toolbar
+button) lists the markers of the document: search, filter, and click to jump
+to the line. `Ctrl+Shift+M` inserts a marker at the cursor. Only real comments
+count, so a `//` inside a string or a URL never creates a marker.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+P` | open a project file |
+| `Ctrl+S` | export the PDF |
+| `Ctrl+R` | compile now |
+| `Ctrl+E` | show or hide the console |
+| `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | bold, italic, underline |
+| `Ctrl+/` | comment the line |
+| `Ctrl+Shift+M` | add a marker at the cursor |
+| `Ctrl+Alt+M` | open the marker book |
+| `Ctrl+Shift+N` | new project |
+| `Ctrl+Shift+O` | open a project |
+| `Ctrl+Shift+=`, `Ctrl+Shift+-`, `Ctrl+Shift+0` | zoom the whole interface in, out, reset |
+| `Ctrl+Alt+=`, `Ctrl+Alt+-`, `Ctrl+Alt+0` | zoom the editor in, out, reset |
+| `F1` | Monaco command palette |
+
+Monaco's own shortcuts work as in VS Code: `Ctrl+Z` and `Ctrl+Y` (undo, redo),
+`Ctrl+F` and `Ctrl+H` (search, replace), `Ctrl+G` (go to line), multi-cursor
+with `Alt+click`, and so on.

@@ -1,0 +1,171 @@
+# Development
+
+<p align="center">
+  <a href="../README.md">README</a> · <a href="INSTALL.md">Install</a> · <a href="USAGE.md">Usage</a> · <a href="CONFIGURATION.md">Configuration</a>
+</p>
+<p align="center">
+  <a href="ARCHITECTURE.md">Architecture</a> · <a href="TROUBLESHOOTING.md">Troubleshooting</a> · <strong>Development</strong> · <a href="../CHANGELOG.md">Changelog</a>
+</p>
+
+## Prerequisites
+
+| Tool | Version (pinned in CI) |
+|---|---|
+| Rust and Cargo | 1.98.1 |
+| Node.js and npm | 20.20.2 |
+| Tauri CLI | 2.12.0, `npm install -g @tauri-apps/cli@2.12.0` or `cargo install tauri-cli` |
+| Linux system libraries | `webkit2gtk-4.1` and GTK 3 development packages |
+
+## Setup
+
+```bash
+git clone https://github.com/gnoooo/typst-ide
+cd typst-ide
+./dev/hooks/install.sh             # git hooks, once per clone
+cd frontend && npm install && npm run build && cd ..
+```
+
+Tauri embeds `frontend/dist` at compile time, so `cargo check` and
+`cargo test` fail until the frontend has been built once.
+
+Then run the app with hot reload:
+
+```bash
+./manage.sh dev
+```
+
+## The project manager
+
+`manage.sh` drives everything. `./manage.sh help` lists the commands.
+
+| Command | What it does |
+|---|---|
+| `./manage.sh dev` | run `tauri dev` |
+| `./manage.sh test [rust\|front\|all]` | the Rust and Vitest suites |
+| `./manage.sh check` | version consistency, `cargo fmt`, `cargo check`, clippy, npm audit, exit codes |
+| `./manage.sh build [targets] [options]` | frontend and bundles, see [Building](#building) |
+| `./manage.sh bump <version\|major\|minor\|patch>` | set the version everywhere, `--dry-run` available |
+| `./manage.sh info` | name, version, consistency, git state |
+| `./manage.sh clean [build\|cache\|dist\|image\|all]` | remove build output safely, `--dry-run` available |
+| `./manage.sh flatpak-sources`, `flatpak-build`, `flatpak-run`, `flatpak-bump <tag>` | Flatpak packaging |
+
+## Tests
+
+```bash
+./manage.sh test                   # everything
+cd frontend && npx vitest run      # frontend only
+cargo test --workspace             # Rust only
+```
+
+- **Frontend**: Vitest with Monaco and the Tauri API mocked
+  (`frontend/tests/`), including the workspace, autosave, preview and XSS sinks.
+- **Rust**: `crates/core` compiles real Typst projects in temporary folders
+  (diagnostics, clicks, cursor jump, multi-file), `crates/app` tests the
+  commands and the sandbox.
+- **Benchmark**: `cargo run --release -p core --example bench_preview -- DIR`
+  measures the preview pipeline on a project. `crates/core/examples/gen_bench_doc.py`
+  generates a large test document.
+
+Before pushing, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
+and `npm run build` should be clean. The CI runs the same.
+
+## Git hooks
+
+`./dev/hooks/install.sh` installs:
+
+- **pre-commit**: blocks secrets in staged files and checks `rustfmt` on
+  staged Rust files.
+- **pre-push**: checks that a pushed tag matches the version files
+  (metainfo included).
+
+## Building
+
+```bash
+./manage.sh build                          # native bundles, plus Windows if the cross toolchain is present
+./manage.sh build appimage                 # one bundle (the AppImage is post-processed)
+./manage.sh build appimage,deb,rpm         # several bundles
+./manage.sh build windows                  # NSIS installer and portable .exe (MinGW, cross-compiled)
+./manage.sh build windows --container      # same with MSVC through cargo-xwin, like the CI
+./manage.sh build all --container          # everything, in the release container
+./manage.sh build rust                     # frontend and cargo release only
+./manage.sh build appimage --quick         # much faster local build, not for publishing
+```
+
+Artifacts land in `target/dist/{linux,windows}/` for host builds and in
+`target/container/dist/{linux,windows}/` for `--container` builds.
+
+- **Release profile**: optimized for speed (`opt-level = 3`, thin LTO, one
+  codegen unit), which takes tens of minutes on a 2-core machine. `--quick`
+  overrides it with `CARGO_PROFILE_RELEASE_*` variables for local builds only.
+- **Container**: release builds run in an `ubuntu:22.04` container so the
+  binaries work on older glibc. Windows is cross-compiled there with
+  `cargo-xwin`. There is no Windows container on Linux.
+- **Without `--container`**, Windows is built with MinGW only when
+  `mingw64-gcc`, the Rust `x86_64-pc-windows-gnu` standard library and the NSIS
+  stubs are installed. On Fedora:
+
+  ```bash
+  sudo dnf install mingw64-gcc mingw64-gcc-c++ rust-std-static-x86_64-pc-windows-gnu mingw32-nsis
+  ```
+
+  The MinGW portable executable needs `WebView2Loader.dll` next to it. The
+  container and the CI build a self-contained one.
+- **`target/` grows fast**: `./manage.sh clean` removes intermediates and
+  caches, keeps the published `dist/` by default, and never runs `cargo clean`.
+
+The underlying Tauri commands, for reference:
+
+```bash
+cd crates/app && NO_STRIP=1 cargo tauri build --target x86_64-unknown-linux-gnu        # Linux
+cd crates/app && cargo tauri build --bundles nsis --target x86_64-pc-windows-gnu       # Windows, MinGW
+tauri build --bundles nsis --runner cargo-xwin --target x86_64-pc-windows-msvc        # Windows, MSVC
+```
+
+`NO_STRIP=1` avoids the `failed to run linuxdeploy` error on Linux.
+
+In-depth notes (in French): [AppImage](appimage.md) (pipeline, post-processing,
+container), [Windows](windows-build.md) (MinGW, container MSVC, VM) and
+[Flatpak](flatpak.md) (manifest, permissions, Flathub maintenance).
+
+## Continuous integration
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `ci.yml` | push to `main`, pull request | frontend tests and build, `manage.sh check`, clippy, npm audit, Rust tests |
+| `release.yml` | `v*` tag | builds every bundle (Linux in `ubuntu-22.04`, Windows on `windows-latest`), publishes the GitHub release with `SHA256SUMS` |
+| `flatpak.yml` | `v*` tag | verification build of the Flatpak for x86_64 and aarch64 (the published build is made by Flathub) |
+
+The CI uses the same pinned tools as the local container, the only difference
+being that Windows is compiled natively with MSVC.
+
+## Cutting a release
+
+1. Write the release notes in [`CHANGELOG.md`](../CHANGELOG.md) (a `## vX.Y.Z`
+   section on top) and add a `<release>` entry at the top of
+   `packaging/flatpak/io.github.gnoooo.typst-ide.metainfo.xml` with the user
+   facing summary.
+2. `./manage.sh bump X.Y.Z` (or `major`, `minor`, `patch`): Cargo, Tauri, npm,
+   PKGBUILD and the metainfo entry (version and date). If `Cargo.lock` or
+   `frontend/package-lock.json` changed since the last release, run
+   `./manage.sh flatpak-sources` too.
+3. `./manage.sh check`, then commit (`chore(release): bump version to X.Y.Z`).
+4. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z`, push the branch, then the tag.
+   The pre-push hook checks the tag against the version files, and the tag
+   starts the release and Flatpak workflows.
+5. Once the tag exists: update the source checksum in
+   `packaging/aur/PKGBUILD` (`sha256sum` of `archive/vX.Y.Z.tar.gz`), and pin
+   the Flatpak manifest with `./manage.sh flatpak-bump vX.Y.Z`. Commit and push.
+6. Update Flathub: open a pull request on
+   [`flathub/io.github.gnoooo.typst-ide`](https://github.com/flathub/io.github.gnoooo.typst-ide),
+   or review the one opened by `x-checker-data`.
+
+## Conventions
+
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org)
+  (`feat(scope):`, `fix(scope):`, `chore(release):`...). Work happens on
+  `dev-<topic>` branches merged into `main`.
+- User-visible strings go through `t()` with keys in both
+  `frontend/src/i18n/en.json` and `fr.json`. Backend messages use the same
+  keys through `crates/app/src/i18n.rs`.
+- New features come with tests, and a bug fix with a test that fails before
+  the fix when it can.

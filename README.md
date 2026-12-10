@@ -1,239 +1,222 @@
-# Typst IDE
+<p align="center">
+  <strong>README</strong> · <a href="docs/INSTALL.md">Install</a> · <a href="docs/USAGE.md">Usage</a> · <a href="docs/CONFIGURATION.md">Configuration</a>
+</p>
+<p align="center">
+  <a href="docs/ARCHITECTURE.md">Architecture</a> · <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a> · <a href="docs/DEVELOPMENT.md">Development</a> · <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-[Typst Studio](https://gitlab.com/gnoooo/typst_studio), rebuilt with Tauri and Rust.
-Harder. Better. Faster. Stronger.
+<h1 align="center">Typst IDE</h1>
 
-![banner](./docs/images/banner.png)
+<p align="center"><em>A local Typst editor with a live preview. Harder. Better. Faster. Stronger.</em></p>
 
-A modern local Typst editor (not a lie anymore, since Electron has been replaced with Tauri), with an intuitive writing experience.
+<p align="center">
+  <a href="https://github.com/gnoooo/typst-ide/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/gnoooo/typst-ide/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <a href="https://github.com/gnoooo/typst-ide/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/gnoooo/typst-ide?style=flat-square"></a>
+  <a href="https://flathub.org/apps/io.github.gnoooo.typst-ide"><img alt="Flathub" src="https://img.shields.io/flathub/v/io.github.gnoooo.typst-ide?style=flat-square&label=flathub"></a>
+  <img alt="Typst 0.15" src="https://img.shields.io/badge/typst-0.15-239dad?style=flat-square">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/tauri-2-24c8db?style=flat-square">
+  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=flat-square"></a>
+</p>
 
-# Preview
-![preview](./docs/images/preview.png)
+![Typst IDE](docs/images/banner.png)
 
-# Installation
-## Users
-Check out the [releases](https://github.com/gnoooo/typst-ide/releases) page for the latest version.
+Typst IDE is a desktop editor for [Typst](https://typst.app) documents that
+runs entirely on your machine. It is [Typst Studio](https://gitlab.com/gnoooo/typst_studio)
+rebuilt with Tauri and Rust: the Typst compiler is linked in as a library, so
+the preview compiles in-process, follows your cursor and stays fluid on long
+documents. Your files stay plain `.typ` files in a folder of your choice, fully
+compatible with the Typst CLI and Typst.app.
 
-Available versions:
-- **Linux** : [Flatpak](https://flathub.org/apps/io.github.gnoooo.typst-ide) (`flatpak install flathub io.github.gnoooo.typst-ide`), AppImage (`typst-ide-<version>-x86_64.AppImage`), `.deb`, `.rpm`, and the [PKGBUILD](./packaging/aur/PKGBUILD) for Arch.
-  The AppImage is portable (no installation): it uses the system `webkit2gtk-4.1` when available (like the `.deb`/`.rpm`) and falls back to the bundled copy otherwise. It supports AppImageUpdate through the published `.zsync` : see [docs/appimage.md](./docs/appimage.md).
-- **Windows** : setup executable, plus a portable executable.
-- Maybe MacOS in the future?
+## Why Typst IDE?
 
-## Developers
-### Prerequisites
-- Rust + Cargo
-- Node.js + npm
-- Tauri CLI: `npm install -g @tauri-apps/cli@2.12.0` (or `cargo install tauri-cli`)
+- **Local first**: no account, no cloud, no internet needed to write (only to download Typst packages). Projects are ordinary folders.
+- **A live preview that follows you**: it compiles as you type, keeps the edited line around the middle of the preview, and a click in the preview moves the cursor to the matching source. Only the pages on screen are rendered, so a 300-page document stays fluid.
+- **Multi-file projects**: edit any `.typ` file of the project (`Ctrl+P`) while the preview keeps compiling the main file, or preview the open file on its own.
+- **Writing helpers**: bold/italic/underline shortcuts, table, grid, rectangle and figure builders, a bibliography manager, and a project file manager.
+- **Notepad and markers**: reusable snippets per project or global, and `// TODO:`-style markers collected in a marker book.
+- **Make it yours**: JSON themes with light and dark variants, editor font, English and French interface, exportable configuration.
+- **Native packages**: Flatpak on Flathub, AppImage, `.deb`, `.rpm`, an Arch `PKGBUILD`, and a Windows installer and portable executable, all built in CI.
 
-### Setup
-Clone this repository:
-```sh
-git clone https://github.com/gnoooo/typst-ide
-cd typst-ide
-```
+## Quick start
 
-Install the git hooks (pre-commit / pre-push checks), once per clone:
-```sh
-./dev/hooks/install.sh
-```
-
-Install the frontend dependencies (only needed once):
-```bash
-cd frontend && npm install
-```
-
-Build the frontend once (Tauri embeds `frontend/dist` at compile time, so plain `cargo check|test` fail without it) :
-```bash
-npm run build
-```
-
-### Build the app
-The `manage.sh` wrapper drives every build:
+Install from Flathub:
 
 ```bash
-./manage.sh build                          # native bundles, plus Windows if the cross toolchain is present
-./manage.sh build appimage                 # a single bundle (AppImage is post-processed, see docs/appimage.md)
-./manage.sh build windows                  # NSIS installer + portable .exe (MinGW, cross-compiled from Linux)
-./manage.sh build windows --container      # same but MSVC via cargo-xwin, CI-like and self-contained
-./manage.sh build all --container          # everything (Linux + Windows) in the release container
-./manage.sh build rust                     # frontend + cargo release only
-./manage.sh build appimage --quick         # much faster local build (no LTO, parallel + incremental codegen)
-./manage.sh clean --dry-run                # inspect what a cleanup would remove
-./manage.sh clean build --yes              # reclaim cargo intermediates (keeps target/dist)
+flatpak install flathub io.github.gnoooo.typst-ide
 ```
 
-Flatpak packaging (see [docs/flatpak.md](./docs/flatpak.md)):
+Or pick the file for your system on the
+[latest release](https://github.com/gnoooo/typst-ide/releases/latest):
 
 ```bash
-./manage.sh flatpak-sources                # regenerate packaging/flatpak/cargo-sources.json + node-sources.json
-./manage.sh flatpak-build                  # install runtimes if needed, build + install + lints
-./manage.sh flatpak-run                    # run the sandboxed app
-./manage.sh flatpak-bump vX.Y.Z            # pin tag/commit in the Flatpak manifest (after a release tag)
+sudo apt install ./Typst.IDE_X.Y.Z_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./Typst.IDE-X.Y.Z-1.x86_64.rpm   # Fedora
+chmod +x typst-ide-X.Y.Z-x86_64.AppImage          # any distribution, no install
 ```
 
-`target/` grows fast (debug builds, cargo intermediates, container caches). `./manage.sh clean [build|cache|dist|image|all]` removes them safely, keeps the published `dist/` artifacts by default and never runs `cargo clean`. See [docs/appimage.md](./docs/appimage.md#nettoyage) for details.
+On Windows, run `Typst.IDE_X.Y.Z_x64-setup.exe`, or the portable executable.
+Arch users can build from the [PKGBUILD](packaging/aur/PKGBUILD). Every option,
+and how to verify a download, is in [Install](docs/INSTALL.md).
 
-Artifacts are collected by `dev/scripts/publish-artifacts.sh` into a single tree per build workspace, organized by OS: `target/dist/{linux,windows}/` for host builds and `target/container/dist/{linux,windows}/` for `--container` builds.
-The AppImage is named `typst-ide-<version>-x86_64.AppImage`, the Windows installer and portable executable are named like the CI ones.
+Then open the app, start typing, and create a project (the blinking blue
+button) so that the autosave has somewhere to write. [Usage](docs/USAGE.md)
+walks through a first session.
 
-There is no Windows container on Linux (containers share the host kernel), but the release container cross-compiles Windows with `cargo-xwin` (no Windows machine and no host toolchain required). Without `--container`, `build all` uses MinGW and includes Windows only when `mingw64-gcc`, the Rust `x86_64-pc-windows-gnu` standard library and the NSIS stubs are available.
+![Typst IDE editor and preview](docs/images/preview.png)
 
-Otherwise it skips Windows with a hint:
+## Documentation
+
+| Guide | Start here if… |
+|---|---|
+| [Install](docs/INSTALL.md) | you want a package, want to verify a download, or want to know where files go. |
+| [Usage](docs/USAGE.md) | you want the projects, preview, multi-file, notepad, markers and keyboard shortcuts. |
+| [Configuration](docs/CONFIGURATION.md) | you want to change the theme, font, language, or move your configuration. |
+| [Architecture](docs/ARCHITECTURE.md) | you want to know how the editor, the compiler and the preview fit together. |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | the app does not start, the preview stays empty, or a file cannot be opened. |
+| [Development](docs/DEVELOPMENT.md) | you are building from source, running tests or cutting a release. |
+| [Changelog](CHANGELOG.md) | you want to see what changed between versions. |
+
+## How it fits together
+
+```
+frontend (Monaco editor, preview, dialogs)
+   │  Tauri IPC (invoke)
+   ▼
+crates/app (Tauri commands, compile worker, sandboxed file access)
+   │
+   ▼
+crates/core (compile, preview pages, click/cursor mapping, notes and history DB)
+   │
+   ▼
+crates/typst-as-library (Typst World: files, fonts, packages)
+```
+
+The editor sends the main file, plus the unsaved content of the file being
+edited, to a compile worker. The compiler returns the page layout, and the
+preview only asks for the SVG of the pages on screen. Read
+[Architecture](docs/ARCHITECTURE.md) for the details.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+P` | open a project file |
+| `Ctrl+S` | export the PDF |
+| `Ctrl+R` | compile now |
+| `Ctrl+E` | show or hide the console |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | bold, italic, underline |
+| `Ctrl+/` | comment the line |
+| `Ctrl+Shift+M` / `Ctrl+Alt+M` | add a marker, open the marker book |
+| `Ctrl+Shift+N` / `Ctrl+Shift+O` | new project, open a project |
+| `F1` | Monaco command palette |
+
+The full list, zoom included, is in [Usage](docs/USAGE.md#keyboard-shortcuts).
+
+## Development
+
 ```bash
-# Fedora
-sudo dnf install mingw64-gcc mingw64-gcc-c++ rust-std-static-x86_64-pc-windows-gnu mingw32-nsis
+./manage.sh dev     # run the app with hot reload
+./manage.sh test    # Rust and frontend test suites
+./manage.sh check   # versions, fmt, clippy, audits
 ```
 
-MinGW produces a portable `Typst IDE_<version>_x64-portable.exe` that needs `WebView2Loader.dll` next to it (both are published in `target/dist/windows/`). The container (MSVC) and the CI build a self-contained portable instead. Any portable executable requires the WebView2 Runtime on the target Windows machine, the NSIS installer installs it automatically if missing.
+Setup, builds, packaging and the release process are described in
+[Development](docs/DEVELOPMENT.md).
 
-For reference, the underlying Tauri commands are:
-- Windows (MinGW): 
-  ```bash 
-  cd crates/app && cargo tauri build --bundles nsis --target x86_64-pc-windows-gnu
-  ```
-- Windows (MSVC, container): 
-  ```bash 
-  tauri build --bundles nsis --runner cargo-xwin --target x86_64-pc-windows-msvc
-  ```
-- Linux: 
-  ```bash 
-  cd crates/app && NO_STRIP=1 cargo tauri build --target x86_64-unknown-linux-gnu
-  ```
-  (`NO_STRIP=1` avoids the `failed to bundle project 'failed to run linuxdeploy'` error)
+## Philosophy
 
-See [docs/appimage.md](./docs/appimage.md) for the AppImage pipeline and [docs/windows-build.md](./docs/windows-build.md) for the Windows builds (MinGW vs container MSVC vs VM, troubleshooting).
-
-Release builds are optimized for speed (`opt-level = 3`, thin LTO, one codegen unit), which takes long on a modest machine (tens of minutes on 2 cores). `--quick` (any target, `--container` included) overrides the profile through `CARGO_PROFILE_RELEASE_*` variables for local builds only; published builds keep the full profile.
-
-The CI runs the same commands with the same pinned tools (Rust 1.98.1, Node 20.20.2, Tauri CLI 2.12.0) and publishes the same `dist/` layout. The only difference is that Windows is compiled natively (MSVC, windows-latest) in CI while the local container uses `cargo-xwin`.
-
-# Usage
-## Typical workflow
-When you first open the app, you'll see two windows:
-![First open](https://raw.githubusercontent.com/gnoooo/typst-ide/refs/heads/main/docs/images/walkthrought1.gif)
-
-On the left, you'll find the editor, where you can write your Typst documents.
-On the right, you'll find the preview, where you can see how your document looks like. You can now start typing your document, and the preview will update automatically as you type. It follows your cursor: the part of the document you are editing (or move the cursor to) stays around the middle of the preview, and clicking in the preview moves the cursor to the matching source. Only the pages on screen are rendered, so long documents stay fluid.
-
-![Typing](https://raw.githubusercontent.com/gnoooo/typst-ide/refs/heads/main/docs/images/walkthrought2.gif)
-
-But as you can see, on the top left, there are two buttons blinking:
-- The blue one on the left, will prompt you to create a new project, by entering a name and a path. No worries, what you have typed so far will be saved in the created project.
-- The orange one on the right, will prompt you to open an existing project. 
-
-
-When a project is opened, or saved, the buttons will stop blinking (and the project creation button will be hidden), it's just a reminder so you open or create your project, so the auto-save feature works correctly.
-
-As you may have noticed, another button is also visible: the notepad button. This button will open a notepad windows, where you can write snippets of text that you can reuse in your Typst documents.
-
-
-## Notepad
-
-The notepad is a simple text editor where you can write snippets of text that you can reuse in your Typst documents.
-
-The notes have to scopes:
-- **Global**: notes that are available across all projects.
-- **Project**: notes that are only available in the current project.
-
-You can delete, edit and preview a entire note using the buttons on the right side of each note.
-
-
-## Markers
-
-Typst IDE recognizes special comments (**markers**) like `// TODO: fix this` or `/* FIXME: … */`. Each marker has a keyword, a label and a color you can fully customize (menu **Edit** > **Manage markers**: five come by default: TODO, NOTE, COMMENT, FIXME, WARNING).
-
-Marker lines are highlighted in the editor (with the tag in bold), a colored dot appears in the gutter and a stripe in the scrollbar. The **marker book** (toolbar button or `Ctrl + Alt + M`) lists all markers of the current document: search, filter, click to jump to the line, and `Ctrl + Shift + M` inserts a marker at the cursor. Only real comments are detected, so `//` inside strings or URLs never triggers a marker.
-
-
-## Themes (`themes/`)
-
-Themes are JSON files stored in `~/.config/io.github.gnoooo.typst-ide/themes/` (under Flatpak: `~/.var/app/io.github.gnoooo.typst-ide/config/io.github.gnoooo.typst-ide/themes/`). The app ships `default.json` with both light and dark palettes.
-
-The active theme is stored as a relative path in localStorage (`theme-path`), and the active variant in `theme` (`light` or `dark`). A theme may define only `light`, only `dark`, or both (the missing variant is disabled in the picker).
-
-Menu **Help > Change theme** (Aide > Changer de thème) lists the themes, and **Help > Open themes folder** (Aide > Ouvrir le dossier des thèmes) opens the folder in the file manager. After editing a JSON file, use the picker's **Reload** button.
-
-The current theme is included in the configuration export (Settings section). Importing writes it only if the target theme file does not already exist.
-
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/gnoooo/typst-ide/main/schemas/theme.schema.json",
-  "format": "typst-ide-color-scheme",
-  "formatVersion": 1,
-  "name": "My theme",
-  "light": { "--bg": "#fdfdfd", "--text": "#202020" },
-  "dark": { "--bg": "#1b1b1b", "--text": "#eeeeee" }
-}
-```
-
-The [JSON Schema](./schemas/theme.schema.json) provides completion and validation in JSON editors when the `$schema` key is present.
-
-Only **color values** for variables that already exist in the built-in theme are meaningful (anything else, including `url(...)`, is ignored).
-
-
-# Philosophy
 In the next paragraphs, I will refer to the official online Typst platform as "**Typst.app**".
 
-## Why an editor?
-Before we begin, I need to explain why I started again the project of a local Typst editor. 
+### Why an editor?
 
-The main reason is that I think some people prefer to have a local editor that runs as an app on their PC, even though ([Typst.app](https://typst.app)) is extremelly powerful. The official editor allows users to create or edit documents, collaboratively or not, with files stored online. 
+The main reason is that I think some people prefer to have a local editor that
+runs as an app on their PC, even though [Typst.app](https://typst.app) is
+extremely powerful. The official editor allows users to create or edit
+documents, collaboratively or not, with files stored online.
 
-However, some people feel more comfortable keeping their data in their hands, which is sometimes my case as well. But beyond that, sometimes there are situations where we just want to create small documents that don't need to be stored in the cloud. A local editor running directly on a PC, without requiring internet access, becomes a very practical solution.
+However, some people feel more comfortable keeping their data in their hands,
+which is sometimes my case as well. But beyond that, sometimes there are
+situations where we just want to create small documents that don't need to be
+stored in the cloud. A local editor running directly on a PC, without requiring
+internet access, becomes a very practical solution.
 
-## Why starting again?
+### Why starting again?
+
 First of all: I was **wrong**.
 
-Between the beginning of this project and now, both my mindset and goal for this project have changed. 
+Between the beginning of this project and now, both my mindset and goal for
+this project have changed.
 
-At the beginning, I simply wanted to create a local editor with features that Typst.app doesn't provide, such as:
+At the beginning, I simply wanted to create a local editor with features that
+Typst.app doesn't provide, such as:
+
 - Template creation
 - Advanced LaTeX implementation (with SVG image)
 - Mermaid.js support (also with SVG image inserted)
 - And more
 
-At the time, Electron seemed like the best choice, and all of those features were useful initially. However, as I kept adding more and more functionality, the project gradually became heavy and difficult to understand (even for me, its creator). 
+At the time, Electron seemed like the best choice, and all of those features
+were useful initially. However, as I kept adding more and more functionality,
+the project gradually became heavy and difficult to understand (even for me,
+its creator).
 
-I made many structural changes, spliting the code into more and more files. I wanted to make everything perfect, but I just made it even worse.
+I made many structural changes, splitting the code into more and more files. I
+wanted to make everything perfect, but I just made it even worse.
 
-Then one day, a friend saw the app thought it looked cool. When he asked me what I had used to build it and I answered "**Electron**" he made a rather disgusted face and told me about Tauri. And I must admit it: I was tempted
+Then one day, a friend saw the app and thought it looked cool. When he asked me
+what I had used to build it and I answered "**Electron**", he made a rather
+disgusted face and told me about Tauri. And I must admit it: I was tempted.
 
-The idea of restarting the project using Rust slowly became more and more appealing.
+The idea of restarting the project using Rust slowly became more and more
+appealing.
 
-And you know what? It makes much more sense to build this kind of application in Rust. Previously, I was simply calling the Typst compiler through its CLI, which prevented me from tweaking it or using it to its fully. But Typst itself is written in Rust, which is perfect: it means we can directly use its crates and access the compilation functions.
+And you know what? It makes much more sense to build this kind of application
+in Rust. Previously, I was simply calling the Typst compiler through its CLI,
+which prevented me from tweaking it or using it fully. But Typst itself is
+written in Rust, which is perfect: it means we can directly use its crates and
+access the compilation functions.
 
-As I'm writing this (2026-03-05), I'm **not** an expert in Rust, and in fact, this is my first time using it. I will sometimes rely on AI to help me, probably breaking things, rebuild them, and keep iterating until I fully understand the code and call it my own. 
+As I'm writing this (2026-03-05), I'm **not** an expert in Rust, and in fact,
+this is my first time using it. I will sometimes rely on AI to help me,
+probably breaking things, rebuilding them, and iterating until I fully
+understand the code and call it my own.
 
-I'm not here to propose a professionnal-grade app, just here to learn a new programming language. So if things are not perfect, please forgive me (I'm open to suggestions tho!).
+I'm not here to propose a professional-grade app, just here to learn a new
+programming language. So if things are not perfect, please forgive me (I'm
+open to suggestions though!).
 
-## Guidelines of the project
-To avoid losing focus again, I'm defining a few guidlines for the project.
+### Guidelines of the project
 
-### 1. Fully compatible
-Typst IDE will be compatible with projects created with Typst.app (which will be simple since I'm using the same compiler). 
+To avoid losing focus again, I'm defining a few guidelines for the project.
 
-This differs from Typst Studio, which initially aimed for cross-platform compatibility but eventually diverged and became non-reversible. 
+1. **Fully compatible.** Typst IDE stays compatible with projects created with
+   Typst.app (which is simple since it uses the same compiler). This differs
+   from Typst Studio, which initially aimed for cross-platform compatibility but
+   eventually diverged and became non-reversible.
+2. **Technical simplicity.** Previously, I thought simplicity meant small,
+   split files, but I only made the project more and more complicated by
+   introducing too much configurability. Configuration is now kept to what is
+   strictly necessary.
+3. **Simple features, but useful ones.** Useful and powerful features, without
+   making them overly complicated. The notepad is an example: it saves reusable
+   elements within a project (or globally), such as an `@import` used
+   regularly, a function shared between projects, or a document template.
 
-### 2. Technical simplicity
-I will try to keep this project simple, and keep it that way. 
+### Special thanks
 
-Previously, I thought simplicity meant small files, splitted, but I only made the project more and more complicated by introducing too much configurability. From now on, configuration will be kept to what is strictly necessary, so the project doesn't become unnecessarily complex.
+A special thanks to the **[Typst team](https://github.com/typst/typst)** for
+providing such a wonderful tool! Perfect for people like me who are
+intimidated by complex (but powerful) languages like LaTeX for writing
+academic and professional documents.
 
-### 3. Simple features, but useful ones
-The goal is to add useful and powerful features, without making them overly complicated. 
+Thanks as well to **[tfachmann](https://github.com/tfachmann/typst-as-library)**
+for his examples and implementation of Typst's crates, which this project
+started from.
 
-For example, I plan to implement a note-pad feature that lets users save reusable elements within a project (or globally in the application), such as:
-- a specific `@import` module regularly used
-- a reusable function between multiple project
-- a document template
+## License
 
-Nothing complicated, but potentially very useful.
+GPL-3.0-or-later, see [LICENSE](LICENSE).
 
-## Special thanks
-A special thanks to the **Typst team** for providing such a wonderful tool! Perfect for people like me who are intimidated by complex (but yet powerful) languages like LaTeX for writing academic and professionnal documents.\
-https://github.com/typst/typst
+---
 
-
-Thanks as well to **tfatchmann** for his examples and implementation of Typst's crates. I will rely on them until I fully understand how the Typst compiler works internally (world, etc.).\
-https://github.com/tfachmann/typst-as-library
+<p align="center"><sub>Typst IDE: your Typst documents, on your machine.</sub></p>
