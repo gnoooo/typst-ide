@@ -40,11 +40,13 @@ import {
   resetWorkspace,
   revealSourcePosition,
   getActivePath,
-  getMainPath,
+  getPreviewPath,
   getCompileSources,
-  getMainLength,
+  getExportSources,
+  getPreviewLength,
   setDiagnostics,
   onActiveFileChange,
+  onPreviewTargetChange,
 } from "./workspace.js";
 import { initFileSwitcher, openSwitcher } from "./file-switcher.js";
 import { t, initI18n, setLang } from '../i18n/index.js'
@@ -181,9 +183,10 @@ async function main() {
 
   initPreview({
     // The main file is compiled, with the unsaved content of the file shown
-    // in the editor when it is another one (see workspace.js).
+    // in the editor when it is another one; or that file on its own when the
+    // switcher's "preview the open file" option is on (see workspace.js).
     getSources: () => getCompileSources(),
-    getSourceLength: () => getMainLength(),
+    getSourceLength: () => getPreviewLength(),
     onChange: (cb) => editor.onDidChangeModelContent(cb),
     getCursor: () => editor.getPosition(),
     getCursorPath: () => getActivePath(),
@@ -208,6 +211,7 @@ async function main() {
   // Another file in the editor: recompile, the preview follows its cursor
   // (and a freshly opened project gets its first preview).
   onActiveFileChange(() => forceCompile());
+  onPreviewTargetChange(() => forceCompile());
   initFileSwitcher();
 
   // ## External preview window toggle ##############################
@@ -662,9 +666,9 @@ async function readNativeImagePayload() {
 }
 
 // One-line text of a Typst diagnostic for the console and the preview: the
-// file is named when it is not the main file (multi-file projects).
+// file is named when it is not the compiled file (multi-file projects).
 function formatDiagnostic(d) {
-  const main = getMainPath() ?? "main.typ";
+  const main = getPreviewPath() ?? "main.typ";
   const file = d.path && d.path !== main ? d.path : null;
   const pos = d.line != null ? t("console.diag_position", { line: d.line, column: d.column }) : null;
   const loc = [file, pos].filter(Boolean).join(", ");
@@ -684,7 +688,7 @@ async function savePdf(editor, forcePrompt = false) {
       sessionStorage.setItem("pdf-export-path", path);
     }
     // Always the main file, with the unsaved content of the file in the editor.
-    await invoke("export_pdf", getCompileSources());
+    await invoke("export_pdf", getExportSources());
     writeToConsole("success", t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
     showToast('success', t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
   } catch (err) {

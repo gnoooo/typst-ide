@@ -375,6 +375,7 @@
                             <span class="material-symbols-outlined file-switcher-icon">description</span>
                             <span id="file-switcher-name" class="file-switcher-name"></span>
                             <span id="file-switcher-dot" class="file-switcher-dot" hidden>&#9679;</span>
+                            <span id="file-switcher-preview-icon" class="material-symbols-outlined file-switcher-preview-icon" data-i18n-title="switcher.previewing_open" hidden>visibility</span>
                             <span class="material-symbols-outlined file-switcher-chevron">expand_more</span>
                         </button>
                         <div class="dropdown file-switcher-dropdown" id="file-switcher-dropdown">
@@ -385,6 +386,13 @@
                             </div>
                             <ul class="file-switcher-list" id="file-switcher-list" role="listbox"></ul>
                             <div class="separator"></div>
+                            <label class="menu-checkbox file-switcher-preview-toggle" data-i18n-title="switcher.preview_open_hint">
+                                <span class="checkbox-box">
+                                    <input type="checkbox" id="file-switcher-preview-toggle" />
+                                    <span class="material-symbols-outlined checkbox-check">check</span>
+                                </span>
+                                <span data-i18n="switcher.preview_open">Aperçu du fichier ouvert seul</span>
+                            </label>
                             <button class="file-switcher-manage" id="file-switcher-manage">
                                 <span class="material-symbols-outlined">folder_managed</span>
                                 <span data-i18n="switcher.manage">Gérer les fichiers…</span>

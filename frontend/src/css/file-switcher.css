@@ -41,7 +41,15 @@
     transition: transform 0.15s;
 }
 
+/* The preview shows the open file alone (not the main file). */
+#file-switcher .file-switcher-preview-icon {
+    font-size: 15px;
+    color: var(--color-link);
+}
 
+#file-switcher .file-switcher-preview-icon[hidden] {
+    display: none;
+}
 
 #file-switcher.open .file-switcher-chevron {
     transform: rotate(180deg);
@@ -179,6 +187,15 @@
     border-radius: 4px;
     border: 1px solid var(--warning-text);
     color: var(--warning-text);
+}
+
+.file-switcher-preview-mark {
+    font-size: 15px;
+    color: var(--color-link);
+}
+
+.dropdown .file-switcher-preview-toggle {
+    white-space: nowrap;
 }
 
 .file-switcher-error {

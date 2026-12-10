@@ -13,6 +13,9 @@
  *   autosave also captures the file it belongs to, see project.js).
  * - Compiles send the main file content plus the active file's unsaved
  *   content (`getCompileSources`); every other file is read from disk.
+ * - The preview can instead show the file in the editor on its own
+ *   (`setPreviewFollowsActive`, remembered per project). The PDF export
+ *   always compiles the main file (`getExportSources`).
  */
 
 import * as monaco from 'monaco-editor';
@@ -48,7 +51,14 @@ let _switchSeq = 0;
 /** Distinguishes the model URIs of successive projects. */
 let _generation = 0;
 
+/** Whether the preview compiles the file in the editor instead of the main file. */
+let _previewActive = false;
+
+/** File the diagnostics without a path belong to (compile root when set). */
+let _diagnosticsRoot = null;
+
 const _listeners = [];
+const _previewListeners = [];
 
 /**
  * Registers `fn(activePath)`, called after the editor switched to another
@@ -60,6 +70,43 @@ export function onActiveFileChange(fn) {
 
 function notify() {
     _listeners.forEach(fn => fn(_activePath));
+}
+
+/** Registers `fn(previewPath)`, called when the preview switches its target. */
+export function onPreviewTargetChange(fn) {
+    _previewListeners.push(fn);
+}
+
+const previewKey = (project) => `preview-follows-active:${project.path}`;
+
+/** Whether the preview shows the file in the editor rather than the main file. */
+export function isPreviewFollowingActive() {
+    return _previewActive;
+}
+
+/**
+ * Makes the preview compile the file shown in the editor on its own (`on`),
+ * or the project's main file. Remembered per project.
+ * @param {boolean} on
+ */
+export function setPreviewFollowsActive(on) {
+    on = !!on;
+    if (on === _previewActive) return;
+    const before = getPreviewPath();
+    _previewActive = on;
+    const project = getCurrentProject();
+    try {
+        if (project) {
+            if (on) localStorage.setItem(previewKey(project), '1');
+            else localStorage.removeItem(previewKey(project));
+        }
+    } catch { /* storage unavailable: the choice lasts for the session */ }
+    if (getPreviewPath() !== before) _previewListeners.forEach(fn => fn(getPreviewPath()));
+}
+
+/** Project-relative path of the file the preview compiles (null without project). */
+export function getPreviewPath() {
+    return _previewActive && _activePath ? _activePath : getMainPath();
 }
 
 /** Strips a leading `/` (Typst root-absolute paths) and `./`. */
@@ -122,6 +169,11 @@ export function isDirty(relPath) {
     return hashText(entry.model.getValue()) !== entry.savedHash;
 }
 
+function previewModel() {
+    const path = getPreviewPath();
+    return path ? _files.get(path)?.model ?? null : _editor?.getModel() ?? null;
+}
+
 function mainModel() {
     const main = getMainPath();
     return main ? _files.get(main)?.model ?? null : _editor?.getModel() ?? null;
@@ -137,13 +189,29 @@ export function getMainLength() {
     return mainModel()?.getValueLength() ?? 0;
 }
 
+/** Length of the file the preview compiles, without serializing it. */
+export function getPreviewLength() {
+    return previewModel()?.getValueLength() ?? 0;
+}
+
 /**
- * Arguments shared by `render_preview`, `resolve_preview_click` and
- * `export_pdf`: the main file and, when the editor shows another file, that
- * file with its unsaved content.
+ * Arguments of `render_preview` and `resolve_preview_click`: the file the
+ * preview compiles (see `getPreviewPath`) with the editor's unsaved content.
  * @returns {{ source: string, mainPath: string|null, active: {path: string, content: string}|null }}
  */
 export function getCompileSources() {
+    if (_previewActive && !isMainActive()) {
+        return { source: _editor.getValue(), mainPath: _activePath, active: null };
+    }
+    return getExportSources();
+}
+
+/**
+ * Arguments of `export_pdf`: always the main file and, when the editor shows
+ * another file, that file with its unsaved content.
+ * @returns {{ source: string, mainPath: string|null, active: {path: string, content: string}|null }}
+ */
+export function getExportSources() {
     const mainPath = getMainPath();
     const active = isMainActive()
         ? null
@@ -182,6 +250,11 @@ export function resetWorkspace(content) {
     }
     _switchSeq++;
     _generation++;
+    try {
+        _previewActive = localStorage.getItem(previewKey(project)) === '1';
+    } catch {
+        _previewActive = false;
+    }
     // The model shown until now (previous project's file, or the project-less
     // draft) is disposed once the editor no longer shows it.
     const previous = _editor.getModel();
@@ -301,17 +374,19 @@ export async function revealSourcePosition({ path, line, column }) {
 
 /**
  * Stores the diagnostics of the last compile and shows them on the models
- * of the files they are in. Diagnostics without a file go to the main file.
+ * of the files they are in. Diagnostics without a file go to the file that
+ * was compiled (the main file, or the previewed file).
  * @param {Array<{path?: string|null}>} diagnostics
  */
 export function setDiagnostics(diagnostics) {
     _diagnostics = Array.isArray(diagnostics) ? diagnostics : [];
+    _diagnosticsRoot = getPreviewPath();
     applyMarkers();
 }
 
 /** Project-relative paths of the files the last compile reported errors in. */
 export function getErrorPaths() {
-    const main = getMainPath();
+    const main = _diagnosticsRoot ?? getMainPath();
     return new Set(
         _diagnostics
             .filter(d => d.severity === 'error')
@@ -322,7 +397,7 @@ export function getErrorPaths() {
 
 /** Diagnostics of the last compile located in `relPath`. */
 export function diagnosticsFor(relPath) {
-    const main = getMainPath();
+    const main = _diagnosticsRoot ?? getMainPath();
     return _diagnostics.filter(d => (d.path ?? main) === relPath);
 }
 

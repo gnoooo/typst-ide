@@ -32,6 +32,12 @@ globalThis.window = {
 };
 globalThis.document = { getElementById: () => null };
 globalThis.sessionStorage = { removeItem: vi.fn() };
+const storage = new Map();
+globalThis.localStorage = {
+    getItem: (k) => storage.get(k) ?? null,
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+};
 
 /** Files on disk of the test project (relative path → content). */
 let disk;
@@ -56,8 +62,9 @@ function fakeEditor() {
 }
 
 /** Fresh project.js + workspace.js with an open project `/proj` (main.typ). */
-async function setup() {
+async function setup({ keepStorage = false } = {}) {
     vi.resetModules();
+    if (!keepStorage) storage.clear();
     disk = { 'main.typ': '#include "chapters/intro.typ"', 'chapters/intro.typ': 'Intro' };
     invoke.mockReset();
     invoke.mockImplementation(async (cmd, args) => {
@@ -218,6 +225,54 @@ describe('workspace', () => {
         expect(ws.pathFromActiveFile('images/a.png')).toBe('images/a.png');
         await ws.openFile('chapters/intro.typ');
         expect(ws.pathFromActiveFile('images/a.png')).toBe('/images/a.png');
+    });
+});
+
+describe('preview target', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('previews the main file by default, the open file alone on request', async () => {
+        const { ws, editor } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        editor.type('Intro typed');
+        expect(ws.getPreviewPath()).toBe('main.typ');
+
+        const targets = [];
+        ws.onPreviewTargetChange((p) => targets.push(p));
+        ws.setPreviewFollowsActive(true);
+        expect(targets).toEqual(['chapters/intro.typ']);
+        expect(ws.getPreviewPath()).toBe('chapters/intro.typ');
+        expect(ws.getCompileSources()).toEqual({ source: 'Intro typed', mainPath: 'chapters/intro.typ', active: null });
+        expect(ws.getPreviewLength()).toBe('Intro typed'.length);
+        // The PDF export still compiles the main file.
+        expect(ws.getExportSources()).toEqual({
+            source: '#include "chapters/intro.typ"',
+            mainPath: 'main.typ',
+            active: { path: 'chapters/intro.typ', content: 'Intro typed' },
+        });
+
+        // Back on the main file, the preview compiles it as usual.
+        await ws.openFile('main.typ');
+        expect(ws.getCompileSources()).toEqual({ source: '#include "chapters/intro.typ"', mainPath: 'main.typ', active: null });
+    });
+
+    it('puts diagnostics without a file on the previewed file', async () => {
+        const { ws } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        ws.setPreviewFollowsActive(true);
+        ws.setDiagnostics([{ severity: 'error', message: 'no position', path: null }]);
+        expect([...ws.getErrorPaths()]).toEqual(['chapters/intro.typ']);
+    });
+
+    it('is remembered per project', async () => {
+        const first = await setup();
+        first.ws.setPreviewFollowsActive(true);
+        const { ws } = await setup({ keepStorage: true });
+        expect(ws.isPreviewFollowingActive()).toBe(true);
+        ws.setPreviewFollowsActive(false);
+        const again = await setup({ keepStorage: true });
+        expect(again.ws.isPreviewFollowingActive()).toBe(false);
     });
 });
 

@@ -1725,6 +1725,36 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_can_alternate_between_the_main_file_and_a_chapter_alone() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) = multi_file_project("Saved on disk.\n");
+        let chapter_alone = |content| Sources {
+            main_path: Some("chapters/intro.typ"),
+            main: content,
+            active: None,
+        };
+        // The chapter alone, with an error typed in the editor.
+        let Err(diags) = compile_to_preview_html(
+            Some(&root),
+            chapter_alone("Typed #undefined_function()"),
+            None,
+            &[],
+        ) else {
+            panic!("the chapter's editor content must be compiled");
+        };
+        assert_eq!(diags[0].path.as_deref(), Some("chapters/intro.typ"));
+        // Back to the main file with the fixed chapter: the error is gone.
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main: &main,
+            active: Some(("chapters/intro.typ", "Fixed.")),
+        };
+        assert!(compile_to_preview_html(Some(&root), sources, None, &[]).is_ok());
+        // And the chapter alone again, from the same world.
+        assert!(compile_to_preview_html(Some(&root), chapter_alone("Fixed."), None, &[]).is_ok());
+    }
+
+    #[test]
     fn main_paths_escaping_the_root_are_rejected() {
         let _guard = preview_test_lock();
         let (_dir, root, _) = multi_file_project("x");

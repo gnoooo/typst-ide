@@ -5,7 +5,8 @@
  * Lists the project's `.typ` files (main file first, tagged), marks the one in
  * the editor, files with unsaved changes (●) and files the last compile
  * reported errors in. Typing filters the list; arrows + Enter pick a file.
- * The preview keeps compiling the main file whatever is shown.
+ * The preview compiles the main file whatever is shown, unless the "preview
+ * the open file alone" option is checked (the eye marks the previewed file).
  * Hidden while no project is open.
  */
 
@@ -16,9 +17,13 @@ import {
     getActivePath,
     getMainPath,
     getErrorPaths,
+    getPreviewPath,
     isDirty,
+    isPreviewFollowingActive,
     onActiveFileChange,
+    onPreviewTargetChange,
     openFile,
+    setPreviewFollowsActive,
 } from './workspace.js';
 import { getEditor } from './editor.js';
 
@@ -31,6 +36,8 @@ const els = () => ({
     input: document.getElementById('file-switcher-input'),
     list: document.getElementById('file-switcher-list'),
     manage: document.getElementById('file-switcher-manage'),
+    previewToggle: document.getElementById('file-switcher-preview-toggle'),
+    previewIcon: document.getElementById('file-switcher-preview-icon'),
 });
 
 /** Project-relative paths of the project's `.typ` files (last listing). */
@@ -77,7 +84,7 @@ function isOpen() {
 
 /** Updates the toolbar button: file name, unsaved dot, visibility. */
 export function updateSwitcherButton() {
-    const { root, name, dot, trigger } = els();
+    const { root, name, dot, trigger, previewToggle, previewIcon } = els();
     if (!root) return;
     const project = getCurrentProject();
     root.hidden = !project;
@@ -89,6 +96,9 @@ export function updateSwitcherButton() {
     // edits/saves in between toggle the dot directly (see initFileSwitcher).
     if (dot) dot.hidden = !isDirty(active);
     root.classList.toggle('file-switcher--other', active !== getMainPath());
+    if (previewToggle) previewToggle.checked = isPreviewFollowingActive();
+    // The preview shows the open file instead of the main file.
+    if (previewIcon) previewIcon.hidden = getPreviewPath() === getMainPath();
 }
 
 function row(path, index) {
@@ -124,6 +134,13 @@ function row(path, index) {
 
     const badges = document.createElement('span');
     badges.className = 'file-switcher-row-badges';
+    if (path === getPreviewPath()) {
+        const eye = document.createElement('span');
+        eye.className = 'material-symbols-outlined file-switcher-preview-mark';
+        eye.textContent = 'visibility';
+        eye.title = t('switcher.preview_target');
+        badges.appendChild(eye);
+    }
     if (path === main) {
         const tag = document.createElement('span');
         tag.className = 'file-switcher-main-tag';
@@ -256,7 +273,7 @@ function onKeydown(e) {
 
 /** Wires the dropdown. Call once, after initToolbar (dropdown behaviour). */
 export function initFileSwitcher() {
-    const { root, trigger, dropdown, input, manage } = els();
+    const { root, trigger, dropdown, input, manage, previewToggle } = els();
     if (!root || !trigger) return;
 
     // initToolbar opens it (click, or hover while another menu is open) by
@@ -275,6 +292,9 @@ export function initFileSwitcher() {
         renderList();
     });
     input?.addEventListener('keydown', onKeydown);
+    previewToggle?.addEventListener('change', () => {
+        setPreviewFollowsActive(previewToggle.checked);
+    });
     manage?.addEventListener('click', () => {
         closeDropdowns();
         import('./manage_files/index.js').then((m) => m.openFileManager());
@@ -285,6 +305,10 @@ export function initFileSwitcher() {
         updateSwitcherButton();
     });
     onActiveFileChange(() => updateSwitcherButton());
+    onPreviewTargetChange(() => {
+        updateSwitcherButton();
+        if (isOpen()) renderList();
+    });
     // Unsaved dot of the file in the editor: shown on edits, hidden once the
     // autosave wrote that file.
     getEditor()?.onDidChangeModelContent(() => {
