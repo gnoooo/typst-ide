@@ -70,6 +70,18 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.10.0" date="2026-12-10">
+      <description>
+        <p>This release lets you work on projects split into several files.</p>
+        <ul>
+          <li>The editor can show any .typ file of the project while the preview and the PDF export keep compiling the main file, including what you have just typed.</li>
+          <li>A toolbar menu (Ctrl+P) lists the project files with a filter and shows unsaved changes and errors.</li>
+          <li>An option previews the open file on its own.</li>
+          <li>Errors are underlined in the file they are in, and clicking the preview opens the right file.</li>
+          <li>Fixed typing that could be lost when it happened while a save was being written.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.9.0" date="2026-12-02">
       <description>
         <p>This release makes large documents fluid and lets the preview follow your cursor.</p>

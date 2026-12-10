@@ -1,5 +1,30 @@
 # Release Notes
 
+## v1.10.0
+
+### Highlights
+
+- **Multi-file projects** : the editor can show any `.typ` file of the project (chapters split with `#include`…) while the preview and the PDF export keep compiling the main file, with the unsaved content of the file being edited. A toolbar dropdown (`Ctrl+P`, also in Monaco's `F1` palette) lists the project's `.typ` files with a filter, the main-file tag, unsaved and error markers, and a shortcut to the file manager (#6).
+- **Preview the open file alone** : an option in the same dropdown makes the preview compile the file shown in the editor as a document of its own (remembered per project); the PDF export always compiles the main file.
+
+### Editor
+
+- Each open file keeps its own undo history, cursor and scroll position.
+- Switching files writes the pending autosave first and stays on the current file if it fails, so nothing typed is lost or written into the wrong file.
+- External-change detection follows the file shown in the editor; renames, moves and deletions in the file manager follow the open files.
+- Images inserted from a file in a subfolder use a root-absolute path (`/images/…`) so Typst finds them.
+
+### Fixes
+
+- **Diagnostics** : an error in an included file is underlined in that file instead of `main.typ`, and the console names the file.
+- **Preview clicks** : a click on included content opens the included file at the right place instead of moving the cursor in `main.typ`.
+- **Autosave** : content typed while a save was being written could be marked as saved and never written.
+- **Toolbar** : the structures chevron stays symmetric when its menu is open.
+
+### For developers
+
+- `Sources { main_path, main, active }` feeds preview, click resolution and PDF export; `DiagnosticInfo` and `ClickResult` carry the project-relative file path. Paths sent by the frontend stay inside the compile root.
+
 ## v1.9.0
 
 ### Highlights

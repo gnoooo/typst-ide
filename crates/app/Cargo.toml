@@ -1,6 +1,6 @@
 [package]
 name = "typst-ide-app"
-version = "1.9.0"
+version = "1.10.0"
 edition = "2024"
 
 # Keep the binary named `typst-ide` (desktop entry, packaging/aur/PKGBUILD install path…),
