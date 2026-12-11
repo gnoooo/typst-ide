@@ -372,19 +372,33 @@ impl TypstWrapperWorld {
     /// `files` lock (holding it across network I/O would freeze preview, PDF
     /// export and click-to-jump, which all wait on that lock).
     fn resolve_path(&self, id: FileId) -> FileResult<PathBuf> {
-        match id.root() {
+        let (root, path) = match id.root() {
             typst::syntax::VirtualRoot::Package(package) => {
                 // Fetching file from package (may download it on first use).
                 let package_dir = self.download_package(package)?;
-                id.vpath()
+                let path = id
+                    .vpath()
                     .realize(&package_dir)
-                    .map_err(|_| FileError::AccessDenied)
+                    .map_err(|_| FileError::AccessDenied)?;
+                (package_dir, path)
             }
-            typst::syntax::VirtualRoot::Project => id
-                .vpath()
-                .realize(&self.root)
-                .map_err(|_| FileError::AccessDenied),
+            typst::syntax::VirtualRoot::Project => {
+                let path = id
+                    .vpath()
+                    .realize(&self.root)
+                    .map_err(|_| FileError::AccessDenied)?;
+                (self.root.clone(), path)
+            }
+        };
+        // Reject symlinks escaping the project root or package directory.
+        if let Ok(canon_path) = path.canonicalize() {
+            let canon_root = root.canonicalize().map_err(|_| FileError::AccessDenied)?;
+            if !canon_path.starts_with(&canon_root) {
+                return Err(FileError::AccessDenied);
+            }
+            return Ok(canon_path);
         }
+        Ok(path)
     }
 
     /// Runs `f` on the up-to-date cache entry of `id`, reading the file from
@@ -1254,6 +1268,86 @@ mod tests {
         assert_eq!(
             sample_from_file(&path, len).unwrap(),
             sample_from_bytes(&content)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_outside_project_or_package_root_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempdir().unwrap();
+        let secret = outer.path().join("secret.txt");
+        std::fs::write(&secret, b"top-secret").unwrap();
+
+        let project = outer.path().join("project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        std::fs::write(project.join("normal.txt"), b"ok").unwrap();
+        std::fs::write(project.join("sub").join("nested.txt"), b"nested").unwrap();
+        symlink(&secret, project.join("escape_file.txt")).unwrap();
+        symlink(outer.path(), project.join("escape_dir")).unwrap();
+        symlink(
+            project.join("sub").join("nested.txt"),
+            project.join("in_root_link.txt"),
+        )
+        .unwrap();
+
+        // Reach the project root itself through a symlink.
+        let project_link = outer.path().join("project_link");
+        symlink(&project, &project_link).unwrap();
+
+        let (world, _cache, data) = package_world(&project_link);
+
+        // Normal file, file in subdirectory, and in-project symlink all work,
+        // even when the project root is reached via a symlink.
+        assert_eq!(
+            &world.file(project_file_id("normal.txt")).unwrap()[..],
+            b"ok"
+        );
+        assert_eq!(
+            &world.file(project_file_id("sub/nested.txt")).unwrap()[..],
+            b"nested"
+        );
+        assert_eq!(
+            &world.file(project_file_id("in_root_link.txt")).unwrap()[..],
+            b"nested"
+        );
+
+        // Missing file still reports NotFound rather than AccessDenied.
+        assert!(matches!(
+            world.file(project_file_id("does_not_exist.txt")),
+            Err(FileError::NotFound(_))
+        ));
+
+        // Symlinks escaping the project root are denied.
+        assert_eq!(
+            world.file(project_file_id("escape_file.txt")),
+            Err(FileError::AccessDenied)
+        );
+        assert_eq!(
+            world.file(project_file_id("escape_dir/secret.txt")),
+            Err(FileError::AccessDenied)
+        );
+
+        // Same containment for package directories.
+        let spec: PackageSpec = "@local/pkg:1.0.0".parse().unwrap();
+        let pkg_dir = data.join("local").join("pkg").join("1.0.0");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("typst.toml"), b"[package]\nname = \"pkg\"\n").unwrap();
+        std::fs::write(pkg_dir.join("lib.typ"), b"#let x = 1").unwrap();
+        symlink(&secret, pkg_dir.join("leak.txt")).unwrap();
+
+        let pkg_file = |rel: &str| {
+            RootedPath::new(
+                VirtualRoot::Package(spec.clone()),
+                VirtualPath::new(rel).unwrap(),
+            )
+            .intern()
+        };
+        assert_eq!(&world.file(pkg_file("lib.typ")).unwrap()[..], b"#let x = 1");
+        assert_eq!(
+            world.file(pkg_file("leak.txt")),
+            Err(FileError::AccessDenied)
         );
     }
 }
