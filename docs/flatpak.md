@@ -16,7 +16,7 @@ Ce qui est déjà en place dans le dépôt et réutilisable :
 | Élément | État |
 |---|---|
 | App ID Flathub à utiliser | `io.github.gnoooo.typst-ide` (le projet est hébergé sur GitHub) |
-| Licence | GPL-3.0 (`LICENSE` à la racine) |
+| Licence | GPL-3.0-or-later (`LICENSE` à la racine, dépendances dans `THIRD_PARTY_NOTICES.md`) |
 | `Cargo.lock` commité, aucune dépendance git | vendoring cargo simple |
 | Fork `crates/typst-as-library` inclus dans le dépôt | source git autoportante |
 | AppStream | `packaging/flatpak/io.github.gnoooo.typst-ide.metainfo.xml` (validé avec `appstreamcli`) |
@@ -90,7 +90,7 @@ finish-args:
   - --socket=fallback-x11     # sessions X11 / secours
   - --share=ipc               # mémoire partagée X11/GTK (MIT-SHM)
   - --device=dri              # rendu accéléré WebKitGTK (EGL/GBM)
-  - --share=network           # téléchargement des packages Typst (packages.typst.org)
+  - --share=network           # packages Typst et leur index (packages.typst.org), recherche de mise à jour (api.github.com)
   # Aucune permission --filesystem : tout l'accès aux fichiers passe par les
   # portails XDG (FileChooser/Documents pour les dialogues et montages,
   # OpenURI pour « révéler dans le gestionnaire de fichiers »).
@@ -128,6 +128,7 @@ modules:
       - install -Dm644 crates/app/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.gnoooo.typst-ide.png
       - install -Dm644 crates/app/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.gnoooo.typst-ide.png
       - install -Dm644 LICENSE /app/share/licenses/io.github.gnoooo.typst-ide/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md /app/share/licenses/io.github.gnoooo.typst-ide/THIRD_PARTY_NOTICES.md
 ```
 
 Notes :
@@ -186,7 +187,14 @@ En plus du sandbox, l'application restreint déjà toutes ses opérations au pro
 
 Le compilateur Typst est embarqué, mais la résolution des packages `@preview` (et des packages locaux publiés sur le registre) passe par le réseau : `download_package()` télécharge `https://packages.typst.org/{namespace}/{name}-{version}.tar.gz` dans le cache applicatif, puis décompresse localement.
 
-Sous Flatpak sans `--share=network`, `ureq` ne peut pas sortir du bac à sable et la compilation d'un document qui importe un package échoue. C'est le **seul** usage réseau de l'application : aucune télémétrie, aucun updater, aucun compte. (L'ouverture de liens externes passe par le portail OpenURI, pas par cette permission.)
+Sous Flatpak sans `--share=network`, `ureq` ne peut pas sortir du bac à sable et la compilation d'un document qui importe un package échoue.
+
+Deux autres usages réseau, à la demande de l'utilisateur :
+
+- **Paquets Typst Universe** (Édition > Paquets Typst Universe) : télécharge l'index `https://packages.typst.org/preview/index.json` (30 s maximum, 32 Mo maximum), gardé en cache un jour (`crates/core/src/universe.rs`).
+- **Recherche de mise à jour** (Aide > Rechercher une mise à jour) : lit la dernière release sur `https://api.github.com/repos/gnoooo/typst-ide/releases/latest` (15 s maximum, 1 Mo maximum) et n'affiche qu'un lien vers sa page. Rien n'est téléchargé ni installé (`crates/core/src/update.rs`). Sous Flatpak, la vérification au démarrage est désactivée par défaut, la mise à jour passant par Flathub.
+
+Aucune télémétrie, aucun compte. (L'ouverture de liens externes passe par le portail OpenURI, pas par cette permission.)
 
 **`--device=dri`.** 
 
@@ -208,8 +216,12 @@ Permission justifications:
   downloading them. The download is implemented in the vendored
   typst-as-library fork (crates/typst-as-library/src/lib.rs, download_package)
   with ureq. Without network access, any document using a Typst package fails
-  to compile. This is the only network usage: no telemetry, no updater, no
-  account, no remote content otherwise.
+  to compile. Two other uses, both started by the user: the Typst Universe
+  package list (packages.typst.org/preview/index.json, cached for a day) and
+  Help > Check for updates (api.github.com, latest release of this app). The
+  update check only shows a link to the release page and is off at startup
+  in the Flatpak build: it never downloads or installs anything. No
+  telemetry, no account.
 
 - No static filesystem permissions: file access goes through the XDG portals.
   Native open/save dialogs (rfd, xdg-desktop-portal backend) return

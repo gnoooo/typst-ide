@@ -24,6 +24,8 @@ hand except themes.
 | Auto-compile | **View > Auto-compile** | off, compile with `Ctrl+R` |
 | Console on error | **View > Show console on error** | open the console when a compile fails |
 | Ignored errors | **View > Ignore errors** | terms for errors that never open the console |
+| Spell checking | **View > Spell checking**, **View > Spelling language** | on by default, French or English (follows the interface until chosen), see [Usage](USAGE.md#writing-helpers) |
+| Check for updates at startup | **Help > Check at startup** | at most once a day, on by default for the AppImage and Windows builds only, see [Usage](USAGE.md#updates) |
 | Markers | **Edit > Manage markers** | keywords, labels and colors, see [Usage](USAGE.md#markers) |
 | Preview of the open file | file list (`Ctrl+P`) | per project, see [Usage](USAGE.md#multi-file-projects) |
 
@@ -57,16 +59,20 @@ opens the folder in your file manager. After editing a file, use the picker's
 
 ## Moving your configuration
 
-**Help > Export configuration** writes everything to one JSON file, and
-**Help > Import configuration** reads it on another machine. Both open a
+**Help > Export configuration** writes the chosen sections to one JSON file,
+and **Help > Import configuration** reads it on another machine. Both open a
 picker where each section can be included or left out:
 
 | Section | Contents |
 |---|---|
-| Settings | language, theme, editor font, zoom, auto-compile, console options, markers |
+| Settings | language, theme, editor font, zoom, auto-compile, console options, spell checking and its language, check for updates at startup |
+| Markers | the marker keywords, labels and colours |
 | Notes | global and project notes |
 | History | the project list |
 | Templates | local templates |
+
+The personal spelling dictionary is not part of the export: copy
+`spell-words.txt` (see below) to keep it.
 
 An import only writes the settings this version knows, so a file exported by
 a newer version cannot corrupt anything. A theme is only written if no theme
@@ -81,6 +87,8 @@ directories named after its identifier, `io.github.gnoooo.typst-ide`:
 |---|---|---|---|
 | Themes, templates | `~/.config/io.github.gnoooo.typst-ide/` | `~/.var/app/io.github.gnoooo.typst-ide/config/io.github.gnoooo.typst-ide/` | `%APPDATA%\io.github.gnoooo.typst-ide\` |
 | Notes (`notes.db`), history (`history.db`) | `~/.local/share/io.github.gnoooo.typst-ide/` | `~/.var/app/io.github.gnoooo.typst-ide/data/io.github.gnoooo.typst-ide/` | `%APPDATA%\io.github.gnoooo.typst-ide\` |
+| Personal spelling dictionary (`spell-words.txt`) | `~/.local/share/io.github.gnoooo.typst-ide/` | `~/.var/app/io.github.gnoooo.typst-ide/data/io.github.gnoooo.typst-ide/` | `%APPDATA%\io.github.gnoooo.typst-ide\` |
+| Typst Universe package list (`package-index.json`, refreshed after a day) | `~/.cache/io.github.gnoooo.typst-ide/` | `~/.var/app/io.github.gnoooo.typst-ide/cache/io.github.gnoooo.typst-ide/` | `%LOCALAPPDATA%\io.github.gnoooo.typst-ide\` |
 | Interface settings | the webview storage, under the data directories above | same | same |
 | Typst packages | Typst's own package cache (`~/.cache/typst/packages/`), shared with the Typst CLI | inside the sandbox | `%LOCALAPPDATA%\typst\packages\` |
 

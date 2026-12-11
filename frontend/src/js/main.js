@@ -362,6 +362,7 @@ async function main() {
     onNewProject: () => createNewProject(resetWorkspace),
     onOpenProject: () => openProject(resetWorkspace),
     onExportPDF: () => savePdf(editor),
+    onExportPDFAs: () => savePdf(editor, true),
     onInsertComment: () => insertComment(),
     onOpenCommentBook: () => openCommentBook(),
     onOpenFileSwitcher: () => openSwitcher(),
@@ -370,6 +371,7 @@ async function main() {
   // ## Toolbar menu actions #######################################
   bindMenuAction("new-project", () => createNewProject(resetWorkspace));
   bindMenuAction("open-project", () => openProject(resetWorkspace));
+  bindMenuAction("export-pdf", () => savePdf(editor));
   bindMenuAction("export-pdf-as", () => savePdf(editor, true));
   bindMenuAction("export-svg", () => exportImages("svg"));
   bindMenuAction("export-png", () => exportImages("png"));

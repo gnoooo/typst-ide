@@ -15,7 +15,7 @@
   <a href="https://flathub.org/apps/io.github.gnoooo.typst-ide"><img alt="Flathub" src="https://img.shields.io/flathub/v/io.github.gnoooo.typst-ide?style=flat-square&label=flathub"></a>
   <img alt="Typst 0.15" src="https://img.shields.io/badge/typst-0.15-239dad?style=flat-square">
   <img alt="Tauri 2" src="https://img.shields.io/badge/tauri-2-24c8db?style=flat-square">
-  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-22c55e?style=flat-square"></a>
 </p>
 
 ![Typst IDE](docs/images/banner.png)
@@ -29,10 +29,11 @@ compatible with the Typst CLI and Typst.app.
 
 ## Why Typst IDE?
 
-- **Local first**: no account, no cloud, no internet needed to write (only to download Typst packages). Projects are ordinary folders.
+- **Local first**: no account, no cloud, no telemetry, no internet needed to write. The network is only used to download the Typst packages a document imports, to list the Typst Universe packages, and to check for a new version (Help menu, can be turned off). Projects are ordinary folders.
 - **A live preview that follows you**: it compiles as you type, keeps the edited line around the middle of the preview, and a click in the preview moves the cursor to the matching source. Only the pages on screen are rendered, so a 300-page document stays fluid.
 - **Multi-file projects**: edit any `.typ` file of the project (`Ctrl+P`) while the preview keeps compiling the main file, or preview the open file on its own.
-- **Writing helpers**: bold/italic/underline shortcuts, table, grid, rectangle and figure builders, a bibliography manager, and a project file manager.
+- **Writing helpers**: Typst autocompletion and documentation on hover, a document outline, search and replace across the project, spell checking in French and English, bold/italic/underline shortcuts, table, grid, rectangle and figure builders, a bibliography manager, and a project file manager.
+- **Packages and exports**: browse the Typst Universe packages and insert their import, export to PDF or to one SVG or PNG image per page.
 - **Notepad and markers**: reusable snippets per project or global, and `// TODO:`-style markers collected in a marker book.
 - **Make it yours**: JSON themes with light and dark variants, editor font, English and French interface, exportable configuration.
 - **Native packages**: Flatpak on Flathub, AppImage, `.deb`, `.rpm`, an Arch `PKGBUILD`, and a Windows installer and portable executable, all built in CI.
@@ -215,7 +216,9 @@ started from.
 
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE). The licences of the bundled
+libraries, dictionaries and fonts are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 

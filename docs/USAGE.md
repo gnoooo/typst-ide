@@ -102,13 +102,17 @@ the main file. **View > Show console on error** opens it automatically, and
 
 ## Exporting a PDF
 
-`Ctrl+S` (or the save button) exports the main file to PDF. The first export
-asks for a destination, the next ones reuse it. **File > Export PDF as...**
-picks another one.
+`Ctrl+S` (or the save button, or **File > Export PDF**) exports the main file
+to PDF. The first export asks for a destination, the next ones reuse it.
+**File > Export PDF as...** (`Ctrl+Shift+S`) picks another one.
 
 **File > Export pages as SVG...** and **Export pages as PNG...** write one
-image per page (PNG at 300 dpi). The pages of `report.png` are named
-`report-1.png`, `report-2.png` and so on.
+image per page (PNG at 300 dpi). A one-page document keeps the chosen name.
+Otherwise the pages of `report.png` are numbered `report-1.png`,
+`report-2.png` and so on, with leading zeros past nine pages (`report-01.png`
+to `report-12.png`) so they sort in page order. The app asks before it
+replaces existing page files, or leaves the extra pages of a longer previous
+export next to the new ones.
 
 ## Writing helpers
 
@@ -119,7 +123,9 @@ image per page (PNG at 300 dpi). The pages of `report.png` are named
 - **Document outline**: `Ctrl+Shift+H` (or **Edit > Document outline**) lists
   the headings of the file. Type to filter, `Enter` to jump.
 - **Search in project**: `Ctrl+Shift+F` (or **Edit > Search in project**)
-  finds a text in every file of the project and opens the chosen match.
+  finds a text in the text files of the project (`.typ`, `.bib`, `.yml`,
+  `.yaml`, `.md`, `.txt`, `.csv`, `.json`, `.toml`, `.xml`, `.tex`, up to
+  4 MB, hidden folders excluded) and opens the chosen match.
   The **⇄** button shows a replacement field. Each match and each file then
   get their own replace button, and **Replace all** changes every file found
   after asking. In the files open in the editor, `Ctrl+Z` undoes it. The
@@ -127,8 +133,9 @@ image per page (PNG at 300 dpi). The pages of `report.png` are named
 - **Typst Universe packages**: **Edit > Typst Universe packages…** searches
   the official package list by name, keyword or description. **Insert
   import** writes `#import "@preview/name:version": *` at the cursor, for the
-  version chosen in the list. The list is downloaded once a day and the last
-  copy is used offline.
+  version chosen in the list. Opening the browser reuses the copy of the list
+  downloaded less than a day ago, otherwise it downloads it again. **↻**
+  downloads it now. Offline, the last copy is used.
 - **Spell checking**: unknown words of the text are underlined. Code, math,
   raw text, labels, references, links and comments are not checked. On an
   underlined word, `Ctrl+.` or right-click > **Spelling suggestions** lists
@@ -189,10 +196,12 @@ Flatpak, AUR, deb and rpm packages are updated by their package manager.
 |---|---|
 | `Ctrl+P` | open a project file |
 | `Ctrl+S` | export the PDF |
+| `Ctrl+Shift+S` | export the PDF, always asking where |
 | `Ctrl+R` | compile now |
 | `Ctrl+Space` | autocompletion |
 | `Ctrl+Shift+F` | search and replace in the project files |
 | `Ctrl+Shift+H` | document outline |
+| `Ctrl+.` | spelling suggestions on an underlined word |
 | `Ctrl+E` | show or hide the console |
 | `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | bold, italic, underline |
 | `Ctrl+/` | comment the line |

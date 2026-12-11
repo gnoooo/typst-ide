@@ -13,7 +13,9 @@ tested by GitHub Actions from the tagged commit. A macOS build may come later.
 
 The Typst compiler and its default fonts are built into the app: there is
 nothing else to install. An internet connection is only needed the first time
-a document imports a Typst package (`@preview/...`).
+a document imports a Typst package (`@preview/...`), to list the Typst Universe
+packages, and for **Help > Check for updates**. The app never downloads or
+installs a new version itself.
 
 ## Linux
 

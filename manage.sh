@@ -92,6 +92,7 @@ ${BOLD}${CYAN_DIM}Usage:${NC}
   $0 ${BLUE}flatpak-build${NC}             Build + installe le Flatpak + lints (cache target/.flatpak-builder)
   $0 ${BLUE}flatpak-run${NC}               Lance l'app sandboxée (flatpak run)
   $0 ${BLUE}flatpak-bump${NC} ${YELLOW}<tag>${NC}        Épingle tag/commit dans le manifeste Flatpak (après la sortie d'un tag)
+  $0 ${BLUE}notices${NC}                   Régénère THIRD_PARTY_NOTICES.md (licences des dépendances)
   $0 ${BLUE}clean${NC} [${YELLOW}cibles${NC}] [${GREEN}opts${NC}]     Nettoie les builds et caches
                                           ${YELLOW}cibles${NC} : build (défaut) | cache | dist | image | all
                                           ${GREEN}opts${NC}   : ${GREEN}--dry-run${NC}, ${GREEN}--yes${NC}, ${GREEN}--with-dist${NC}, ${GREEN}--host-caches${NC}
@@ -280,6 +281,36 @@ check_flatpak_node_sources() {
     return 1
   fi
 
+  if [ -n "$missing" ]; then
+    printf '%s\n' "$missing" | sed 's/^/    manquant: /' >&2
+    return 1
+  fi
+}
+
+# Vérifie que packaging/flatpak/cargo-sources.json vendore chaque crate du
+# registre listée dans Cargo.lock (même nom, même version). Sans cela, le build
+# Flatpak hors ligne échoue sur `cargo build --offline --locked`.
+check_flatpak_cargo_sources() {
+  local sources="$REPO_ROOT/packaging/flatpak/cargo-sources.json"
+  [ -f "$sources" ] || { echo "    packaging/flatpak/cargo-sources.json absent -> ./manage.sh flatpak-sources" >&2; return 1; }
+  local missing
+  missing="$(python3 - "$REPO_ROOT/Cargo.lock" "$sources" <<'PY'
+import json, re, sys
+lock = open(sys.argv[1]).read()
+wanted = set()
+for block in lock.split("[[package]]")[1:]:
+    name = re.search(r'^name = "([^"]+)"', block, re.M)
+    version = re.search(r'^version = "([^"]+)"', block, re.M)
+    if name and version and 'source = "registry' in block:
+        wanted.add(f"{name.group(1)} {version.group(1)}")
+have = set()
+for entry in json.load(open(sys.argv[2])):
+    m = re.search(r"/crates/([^/]+)/\1-(.+)\.crate$", entry.get("url", ""))
+    if m:
+        have.add(f"{m.group(1)} {m.group(2)}")
+print("\n".join(sorted(wanted - have)))
+PY
+)" || return 1
   if [ -n "$missing" ]; then
     printf '%s\n' "$missing" | sed 's/^/    manquant: /' >&2
     return 1
@@ -539,6 +570,22 @@ cmd_check() {
     echo "    packaging/flatpak/node-sources.json: ${GREEN}OK${NC} (complet pour package-lock.json)"
   else
     echo "    ${RED}KO${NC} : régénérez avec ./manage.sh flatpak-sources"
+    exit "$EXIT_CONFIG"
+  fi
+
+  if check_flatpak_cargo_sources; then
+    echo "    packaging/flatpak/cargo-sources.json: ${GREEN}OK${NC} (complet pour Cargo.lock)"
+  else
+    echo "    ${RED}KO${NC} : régénérez avec ./manage.sh flatpak-sources"
+    exit "$EXIT_CONFIG"
+  fi
+
+  echo
+  echo "== Licences tierces =="
+  if python3 "$REPO_ROOT/dev/scripts/third_party_notices.py" check; then
+    echo "    THIRD_PARTY_NOTICES.md: ${GREEN}OK${NC} (toutes les dépendances listées)"
+  else
+    echo "    ${RED}KO${NC} : régénérez avec ./manage.sh notices"
     exit "$EXIT_CONFIG"
   fi
 
@@ -1323,6 +1370,7 @@ case "$cmd" in
   flatpak-build)   cmd_flatpak_build ;;
   flatpak-run)     cmd_flatpak_run "$@" ;;
   flatpak-bump)    cmd_flatpak_bump "$@" ;;
+  notices)         python3 "$REPO_ROOT/dev/scripts/third_party_notices.py" generate ;;
   clean)   cmd_clean "$@" ;;
   dev)     cmd_dev ;;
   codes)   cmd_codes ;;

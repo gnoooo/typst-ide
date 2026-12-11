@@ -38,6 +38,9 @@ const fillSettings = () => {
   localStorage.setItem('editor-font-size', '15');
   localStorage.setItem('editor-font-family', 'Fira Code');
   localStorage.setItem('webview-zoom', '1.15');
+  localStorage.setItem('spellcheck-enabled', '0');
+  localStorage.setItem('spellcheck-lang', 'en');
+  localStorage.setItem('update-check-auto', '1');
   localStorage.setItem(
     'comments.keytags.v1',
     JSON.stringify([{ id: 'todo', keyword: 'TODO:', label: 'TODO', color: '#eab308', enabled: true }]),

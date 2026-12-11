@@ -48,6 +48,7 @@ Then run the app with hot reload:
 | `./manage.sh info` | name, version, consistency, git state |
 | `./manage.sh clean [build\|cache\|dist\|image\|all]` | remove build output safely, `--dry-run` available |
 | `./manage.sh flatpak-sources`, `flatpak-build`, `flatpak-run`, `flatpak-bump <tag>` | Flatpak packaging |
+| `./manage.sh notices` | regenerate `THIRD_PARTY_NOTICES.md` after a dependency change (`check` fails until then) |
 
 ## Tests
 

@@ -33,8 +33,16 @@ typst-ide/
 | Crate | Role |
 |---|---|
 | `typst-as-library` | Implements Typst's `World`: serves the main file and the editor's unsaved content from memory, every other file from disk (checked against its fingerprint once per compile), fonts (system fonts plus the embedded ones, scanned once) and packages (downloaded into Typst's own cache). |
-| `core` | Compiles to a page layout, renders pages to SVG, maps a preview click to a source position and the cursor to a preview position, exports PDF. Also the notes and history databases. No Tauri dependency, so it is tested and benchmarked on its own. |
-| `app` | The Tauri side: commands called by the frontend, the compile worker thread, the file-system sandbox, the external preview window, native dialogs and backend translations. |
+| `core` | Compiles to a page layout, renders pages to SVG, maps a preview click to a source position and the cursor to a preview position, exports PDF, SVG and PNG. Answers the editor's completion and hover requests with Typst's own IDE functions (`compiler/ide.rs`). Also the notes and history databases, project-wide search and replace (`search.rs`), spell checking with embedded Hunspell dictionaries (`spell.rs`, `dictionaries/`), the Typst Universe package index (`universe.rs`) and the new version check (`update.rs`). No Tauri dependency, so it is tested and benchmarked on its own. |
+| `app` | The Tauri side: commands called by the frontend (one module per area in `commands/`), the compile worker thread, the file-system sandbox, the external preview window, native dialogs and backend translations. |
+
+On the frontend, each feature is one module of `frontend/src/js/`. Among the
+recent ones: `typst-assist.js` (completion and hover), `outline.js` (document
+outline), `project-search.js` (search and replace in the project),
+`spellcheck.js` (spelling marks and quick fixes), `package-browser.js` (Typst
+Universe), `update-check.js` (new version notice), `word-count.js` (status
+line) and `editor-actions.js` (editor commands whose labels follow the
+interface language).
 
 ## From a keystroke to the preview
 
@@ -99,4 +107,8 @@ detected by comparing size and modification time, then a content hash.
 - **Rendering**: user content reaches the DOM through text nodes or sanitized
   SVG, never as raw HTML, and the test suite checks the known sinks.
 - **Packages**: downloads time out after 30 s and archives are extracted
-  atomically.
+  atomically. The Typst Universe index is limited to 32 MB and 30 s.
+- **Network**: besides packages, the app only reads the Typst Universe index
+  and the latest GitHub release of Typst IDE (1 MB, 15 s). The update check
+  only accepts a github.com release page as link and never downloads or
+  installs anything.

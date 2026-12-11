@@ -3,7 +3,7 @@
   <id>io.github.gnoooo.typst-ide</id>
 
   <metadata_license>FSFAP</metadata_license>
-  <project_license>GPL-3.0-only</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
 
   <name>Typst IDE</name>
   <summary>Write and preview Typst documents</summary>
@@ -24,10 +24,14 @@
       <li>Live preview rendered by the same compiler as Typst.app</li>
       <li>Click in the preview to jump to the matching source position</li>
       <li>Preview automatically follows the editor cursor</li>
+      <li>Typst autocompletion, documentation on hover and a document outline</li>
+      <li>Search and replace across all the files of a project</li>
+      <li>Spell checking in French and English</li>
+      <li>Browse the Typst Universe packages and insert their import</li>
       <li>Project file manager with drag &amp; drop, imports and images</li>
       <li>Markers (TODO, FIXME, …) highlighted in the editor, with a marker book</li>
       <li>Global and per-project notes, templates, history</li>
-      <li>PDF export, bibliography helpers, configuration import/export</li>
+      <li>PDF export, SVG or PNG export of each page, bibliography helpers, configuration import/export</li>
       <li>JSON themes with light and dark variants</li>
     </ul>
   </description>

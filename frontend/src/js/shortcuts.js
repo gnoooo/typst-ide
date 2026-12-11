@@ -37,6 +37,7 @@ import {
  * @param {() => void} opts.onNewProject
  * @param {() => void} opts.onOpenProject
  * @param {() => Promise<void>} opts.onExportPDF
+ * @param {() => Promise<void>} [opts.onExportPDFAs] Ctrl+Shift+S, asks for the destination
  * @param {() => Promise<boolean>} opts.onInsertComment
  * @param {() => void} opts.onOpenCommentBook
  * @param {() => void} [opts.onOpenFileSwitcher]
@@ -50,6 +51,7 @@ export function registerShortcuts({
   onNewProject,
   onOpenProject,
   onExportPDF,
+  onExportPDFAs,
   onInsertComment,
   onOpenCommentBook,
   onOpenFileSwitcher,
@@ -191,13 +193,11 @@ export function registerShortcuts({
       }
       // Ctrl+S : export to PDF via the same path as the toolbar Save button
       // (the previous shortcut advertised in the README was never bound).
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        e.code === "KeyS"
-      ) {
+      // Ctrl+Shift+S : the same, but always asks where to write the PDF.
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
         e.preventDefault();
-        onExportPDF?.();
+        if (e.shiftKey) onExportPDFAs?.();
+        else onExportPDF?.();
       }
       // Ctrl+P : file switcher, also when the editor is not focused (the
       // webview would otherwise open its print dialog).

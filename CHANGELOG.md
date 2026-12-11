@@ -15,6 +15,7 @@
 
 - **Document outline** (`Ctrl+Shift+H`, **Edit > Document outline**) : lists the headings of the file, filters them and jumps.
 - A line under the editor shows the save state and the word count of the file or of the selection.
+- **File > Export PDF** (`Ctrl+S`) is now in the menu, and **Export PDF as...** gets its own shortcut, `Ctrl+Shift+S`.
 
 ### Fixes
 
@@ -30,6 +31,8 @@
 
 ### Notes
 
+- **Licences** : the licences of the bundled libraries, dictionaries and fonts are listed in `THIRD_PARTY_NOTICES.md`, installed with every package. The project licence is GPL-3.0-or-later everywhere, as in `LICENSE`.
+- The settings export now includes spell checking, its language and the update check at startup.
 - Symlinks pointing outside the project (a shared assets folder, for example) are no longer readable by Typst.
 
 ## v1.10.0

@@ -34,6 +34,9 @@ export const SETTINGS_KEYS = [
   'editor-font-size',
   'editor-font-family',
   'webview-zoom',
+  'spellcheck-enabled',
+  'spellcheck-lang',
+  'update-check-auto',
   'comments.keytags.v1',
 ];
 
