@@ -304,6 +304,8 @@ this file.
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
 | infer | 0.19.0 | MIT |
 | infer | 0.22.0 | MIT |
+| inotify | 0.11.5 | ISC |
+| inotify-sys | 0.1.8 | ISC |
 | inout | 0.1.4 | MIT OR Apache-2.0 |
 | ipnet | 2.12.2 | MIT OR Apache-2.0 |
 | is-docker | 0.2.0 | MIT |
@@ -325,6 +327,8 @@ this file.
 | jsonptr | 0.7.1 | MIT OR Apache-2.0 |
 | kamadak-exif | 0.6.1 | BSD-2-Clause |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 |
+| kqueue | 1.2.1 | MIT |
+| kqueue-sys | 1.1.2 | MIT |
 | krilla | 0.8.2 | MIT OR Apache-2.0 |
 | krilla-svg | 0.8.1 | MIT OR Apache-2.0 |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
@@ -364,6 +368,8 @@ this file.
 | new_debug_unreachable | 1.0.6 | MIT |
 | nom | 8.0.0 | MIT |
 | nom_locate | 5.0.0 | MIT |
+| notify | 8.2.2 | CC0-1.0 |
+| notify-types | 2.3.1 | MIT OR Apache-2.0 |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 |
 | num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | num-integer | 0.1.47 | MIT OR Apache-2.0 |
@@ -378,6 +384,7 @@ this file.
 | objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-image | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-location | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-encode | 4.1.0 | MIT |
 | objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT |

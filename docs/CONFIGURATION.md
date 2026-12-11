@@ -50,8 +50,9 @@ Bundled themes are copied to the folder when missing. Existing files are never
 overwritten, so they can be customized like any other theme.
 
 **Help > Change theme** lists the themes, and **Help > Open themes folder**
-opens the folder in your file manager. After editing a file, use the picker's
-**Reload** button.
+opens the folder in your file manager. Changes to the active theme are applied
+automatically. The picker's **Reload** button refreshes the list when theme
+files are added or removed.
 
 ```json
 {

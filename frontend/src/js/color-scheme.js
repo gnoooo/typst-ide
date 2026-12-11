@@ -305,6 +305,64 @@ export async function loadActiveTheme({ createDefault = false } = {}) {
     return scheme;
 }
 
+/** Follow backend filesystem events for the active theme in the main window. */
+export function watchActiveTheme() {
+    const listen = window.__TAURI__?.event?.listen;
+    if (!listen) return () => {};
+
+    let timer = null;
+    let checking = false;
+    let queued = false;
+    let stopped = false;
+
+    const check = async () => {
+        if (stopped) return;
+        if (checking) {
+            queued = true;
+            return;
+        }
+        checking = true;
+        try {
+            const file = getActiveThemePath();
+            const scheme = await loadThemeByPath(file);
+            if (stopped || !scheme) return;
+
+            const mode = resolveMode(scheme);
+            const before = JSON.stringify([currentScheme, getThemeMode(), file]);
+            const after = JSON.stringify([scheme, mode, file]);
+            if (before === after) return;
+
+            currentScheme = scheme;
+            applyColorScheme(scheme, mode);
+            emitThemeChanged(getThemeMode(), file);
+        } catch (_) {
+            // Keep the last valid theme if the file is temporarily unreadable or invalid.
+        } finally {
+            checking = false;
+            if (queued && !stopped) {
+                queued = false;
+                schedule();
+            }
+        }
+    };
+
+    const schedule = () => {
+        if (stopped) return;
+        clearTimeout(timer);
+        timer = setTimeout(check, 150);
+    };
+
+    const unlistenPromise = listen('theme:file-changed', (event) => {
+        if (event.payload?.file === getActiveThemePath()) schedule();
+    });
+
+    return () => {
+        stopped = true;
+        clearTimeout(timer);
+        void Promise.resolve(unlistenPromise).then((unlisten) => unlisten());
+    };
+}
+
 /** List and parse every theme file. Invalid files are returned with `valid: false`. */
 export async function listThemes() {
     const invoke = window.__TAURI__?.core?.invoke;

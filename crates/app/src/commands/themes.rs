@@ -6,7 +6,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use tauri::Manager;
+use notify::{RecursiveMode, Watcher, event::EventKind};
+use tauri::{Emitter, Manager};
 
 use crate::i18n;
 
@@ -233,6 +234,38 @@ pub(crate) fn write_theme_at(root: &Path, file: &str, payload: &str) -> Result<(
             Err(format!("{}: {e}", path.display()))
         }
     }
+}
+
+/// Notify the frontend when a theme file changes on disk.
+pub fn watch_themes(app: &tauri::AppHandle) -> Result<(), String> {
+    let root = themes_root(app)?;
+    let handle = app.clone();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        let Ok(event) = result else { return };
+        if !matches!(
+            event.kind,
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+        ) {
+            return;
+        }
+        for path in event.paths {
+            let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if validate_theme_file(file).is_err() {
+                continue;
+            }
+            let _ = handle.emit("theme:file-changed", serde_json::json!({ "file": file }));
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    watcher
+        .watch(&root, RecursiveMode::NonRecursive)
+        .map_err(|error| error.to_string())?;
+
+    // Managed state keeps the watcher alive for the rest of the application's life.
+    app.manage(std::sync::Mutex::new(watcher));
+    Ok(())
 }
 
 #[tauri::command(async)]

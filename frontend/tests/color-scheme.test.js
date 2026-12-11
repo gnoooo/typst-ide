@@ -14,6 +14,7 @@ import {
   initColorScheme,
   loadActiveTheme,
   parseColorScheme,
+  watchActiveTheme,
 } from '../src/js/color-scheme.js';
 
 // Fixed allowed set: the real one is read from getComputedStyle at runtime.
@@ -243,6 +244,51 @@ describe('theme selection', () => {
     expect(doc.dark['--bg']).toBe('#000000');
     expect(doc.light['--font-code']).toBeUndefined();
     expect(root.style.getPropertyValue('--bg')).toBe('#000000');
+  });
+
+  it('reloads the active file on filesystem events and keeps the last valid theme', async () => {
+    vi.useFakeTimers();
+    let stop = () => {};
+    try {
+      let raw = withFormat({ name: 'Dynamic', dark: { '--bg': '#000000' } });
+      let onFileChanged;
+      const emit = vi.fn();
+      localStorage.setItem('theme-path', 'dynamic.json');
+      localStorage.setItem('theme', 'dark');
+      globalThis.window.__TAURI__ = {
+        core: { invoke: async () => raw },
+        event: {
+          emit,
+          listen: vi.fn((name, callback) => {
+            if (name === 'theme:file-changed') onFileChanged = callback;
+            return Promise.resolve(vi.fn());
+          }),
+        },
+      };
+
+      await initColorScheme();
+      stop = watchActiveTheme();
+      raw = withFormat({ name: 'Dynamic', light: { '--bg': '#eeeeee' } });
+
+      onFileChanged({ payload: { file: 'other.json' } });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(getThemeMode()).toBe('dark');
+
+      onFileChanged({ payload: { file: 'dynamic.json' } });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(getThemeMode()).toBe('light');
+      expect(root.style.getPropertyValue('--bg')).toBe('#eeeeee');
+      expect(emit).toHaveBeenCalledWith('theme:changed', { theme: 'light', path: 'dynamic.json' });
+
+      raw = 'temporarily invalid';
+      onFileChanged({ payload: { file: 'dynamic.json' } });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(root.style.getPropertyValue('--bg')).toBe('#eeeeee');
+      expect(emit).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 });
 
