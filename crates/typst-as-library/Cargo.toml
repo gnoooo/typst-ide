@@ -24,7 +24,6 @@ typst-ide = { version = "0.15", default-features = false }
 
 # utils
 time = "0.3"
-ttf-parser = "0.21"
 typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 
 [lib]
