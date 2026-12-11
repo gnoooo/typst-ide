@@ -106,8 +106,22 @@ the main file. **View > Show console on error** opens it automatically, and
 asks for a destination, the next ones reuse it. **File > Export PDF as...**
 picks another one.
 
+**File > Export pages as SVG...** and **Export pages as PNG...** write one
+image per page (PNG at 300 dpi). The pages of `report.png` are named
+`report-1.png`, `report-2.png` and so on.
+
 ## Writing helpers
 
+- **Autocompletion**: Typst suggests functions, their parameters, fields,
+  symbols, fonts, project files, packages and the labels of the document, with
+  their documentation. It opens after `#`, `.`, `@` or `(`, and `Ctrl+Space`
+  asks for it anywhere. Hovering a name shows its documentation or its value.
+- **Document outline**: `Ctrl+Shift+H` (or **Edit > Document outline**) lists
+  the headings of the file. Type to filter, `Enter` to jump.
+- **Search in project**: `Ctrl+Shift+F` (or **Edit > Search in project**)
+  finds a text in every file of the project and opens the chosen match.
+- **Word count**: the line under the editor shows the words and characters of
+  the file, or of the selection. Markup, code, math and comments do not count.
 - **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar
   buttons. They wrap the selection.
 - **Structures** (`#` button): builders for a table, a grid, a rectangle and
@@ -150,6 +164,9 @@ count, so a `//` inside a string or a URL never creates a marker.
 | `Ctrl+P` | open a project file |
 | `Ctrl+S` | export the PDF |
 | `Ctrl+R` | compile now |
+| `Ctrl+Space` | autocompletion |
+| `Ctrl+Shift+F` | search in the project files |
+| `Ctrl+Shift+H` | document outline |
 | `Ctrl+E` | show or hide the console |
 | `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | bold, italic, underline |
 | `Ctrl+/` | comment the line |

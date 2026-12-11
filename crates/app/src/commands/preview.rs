@@ -6,9 +6,9 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, DiagnosticInfo, JumpPos, PreviewResult, RenderedPage, Sources, catch_panic,
-    invalidate_preview_file_cache, preview_image, preview_jump as compiler_preview_jump,
-    preview_pages as compiler_preview_pages, resolve_click,
+    ClickResult, Completions, DiagnosticInfo, HoverInfo, JumpPos, PreviewResult, RenderedPage,
+    Sources, catch_panic, complete_at, hover_at, invalidate_preview_file_cache, preview_image,
+    preview_jump as compiler_preview_jump, preview_pages as compiler_preview_pages, resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -177,6 +177,56 @@ pub async fn resolve_preview_click<R: Runtime + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let sources = sources(&main_path, &source, &active);
         catch_panic(|| resolve_click(root.as_deref(), sources, page, x, y))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()?
+}
+
+/// Typst completions at the editor cursor (see `typst_ide_core::compiler::ide`).
+/// `None` when there is nothing to complete there.
+#[tauri::command]
+pub async fn complete<R: Runtime + 'static>(
+    app: tauri::AppHandle<R>,
+    source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
+    cursor: CursorPos,
+    explicit: bool,
+) -> Option<Completions> {
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        let sources = sources(&main_path, &source, &active);
+        catch_panic(|| {
+            complete_at(
+                root.as_deref(),
+                sources,
+                cursor.line_number,
+                cursor.column,
+                explicit,
+            )
+        })
+        .ok()
+        .flatten()
+    })
+    .await
+    .ok()?
+}
+
+/// Typst tooltip (documentation, value, label) at an editor position.
+#[tauri::command]
+pub async fn hover<R: Runtime + 'static>(
+    app: tauri::AppHandle<R>,
+    source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
+    cursor: CursorPos,
+) -> Option<HoverInfo> {
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        let sources = sources(&main_path, &source, &active);
+        catch_panic(|| hover_at(root.as_deref(), sources, cursor.line_number, cursor.column))
             .ok()
             .flatten()
     })

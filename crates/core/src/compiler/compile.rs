@@ -20,7 +20,7 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
 /// Returns the current working directory as a String, falling back to "."
-fn current_dir() -> String {
+pub(super) fn current_dir() -> String {
     env::current_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
         .to_string_lossy()
@@ -73,7 +73,7 @@ impl<'a> Sources<'a> {
     }
 
     /// Project-relative path of the file editor cursors refer to.
-    fn cursor_path(&self) -> &'a str {
+    pub(super) fn cursor_path(&self) -> &'a str {
         self.active
             .map_or_else(|| self.main_path(), |(path, _)| path)
     }
@@ -104,7 +104,7 @@ impl<'a> From<&'a String> for Sources<'a> {
 
 /// Loads `sources` into the persistent preview world, creating the world when
 /// there is none yet or when the project root changed.
-fn load_sources(
+pub(super) fn load_sources(
     slot: &mut Option<(TypstWrapperWorld, String)>,
     root: String,
     sources: Sources,
@@ -158,7 +158,7 @@ fn display_path(id: FileId) -> String {
 
 static PREVIEW_WORLD: OnceLock<Mutex<Option<(TypstWrapperWorld, String)>>> = OnceLock::new();
 
-fn preview_world_cache() -> &'static Mutex<Option<(TypstWrapperWorld, String)>> {
+pub(super) fn preview_world_cache() -> &'static Mutex<Option<(TypstWrapperWorld, String)>> {
     PREVIEW_WORLD.get_or_init(|| Mutex::new(None))
 }
 
@@ -291,20 +291,20 @@ fn extract_images(svg: String, base: &str) -> (String, Vec<u128>) {
 // callers never hold the world lock nor this lock while rendering.
 
 #[derive(Clone)]
-struct LastDocument {
+pub(super) struct LastDocument {
     source_hash: u64,
     /// Project-relative path of `source`.
-    source_path: String,
+    pub(super) source_path: String,
     /// Source editor cursors referred to when the document was compiled: the
     /// active file, or the main file (cheap to clone).
     source: typst::syntax::Source,
-    document: Arc<PagedDocument>,
+    pub(super) document: Arc<PagedDocument>,
     page_hashes: Arc<Vec<u128>>,
 }
 
 static LAST_DOCUMENT: OnceLock<Mutex<Option<LastDocument>>> = OnceLock::new();
 
-fn last_document() -> &'static Mutex<Option<LastDocument>> {
+pub(super) fn last_document() -> &'static Mutex<Option<LastDocument>> {
     LAST_DOCUMENT.get_or_init(|| Mutex::new(None))
 }
 
@@ -377,7 +377,7 @@ fn byte_to_line_col(text: &str, byte: usize) -> (u32, u32) {
 /// Same as [`byte_to_line_col`], using the line index Typst keeps for every
 /// `Source` (O(log n) instead of a scan of the text up to `byte`, which made
 /// diagnostics on large documents quadratic).
-fn source_byte_to_line_col(source: &typst::syntax::Source, byte: usize) -> (u32, u32) {
+pub(super) fn source_byte_to_line_col(source: &typst::syntax::Source, byte: usize) -> (u32, u32) {
     let lines = source.lines();
     let byte = byte.min(lines.len_bytes());
     let position = (|| {
@@ -502,7 +502,7 @@ fn format_diagnostics(diagnostics: &[SourceDiagnostic]) -> String {
 
 /// Converts a Monaco-style cursor (1-based line, 1-based UTF-16 column) to a UTF-8 byte offset
 /// in `text`.
-fn monaco_pos_to_byte(text: &str, line: u32, column: u32) -> usize {
+pub(super) fn monaco_pos_to_byte(text: &str, line: u32, column: u32) -> usize {
     // Advance to the start of the target line (1-based)
     let mut current_line = 1u32;
     let mut byte_pos = 0usize;
@@ -1141,29 +1141,78 @@ pub fn invalidate_preview_file_cache(path: Option<&str>) {
     }
 }
 
+/// Compiles the document of an export. `root` should be the open project
+/// directory.
+///
+/// Reuses the persistent preview world when the root matches: this keeps the
+/// file cache and comemo memoization warm, so repeated exports are fast.
+fn compile_for_export(root: Option<&str>, sources: Sources) -> Result<PagedDocument, String> {
+    let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
+    let mut world_guard = preview_world_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    load_sources(&mut world_guard, root_str, sources)?;
+    let (world, _) = world_guard.as_mut().unwrap();
+    typst::compile(world as &_)
+        .output
+        .map_err(|errors| format_diagnostics(&errors))
+}
+
 /// Compiles Typst source to raw PDF bytes
 /// `root` should be the open project directory.
 pub fn compile_to_pdf<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
 ) -> Result<Vec<u8>, String> {
-    let sources = sources.into();
-    let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
-
-    // Reuse the persistent preview world when the root matches: this keeps the
-    // file cache and comemo memoization warm, so repeated exports are fast.
-    let document: PagedDocument = {
-        let mut world_guard = preview_world_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        load_sources(&mut world_guard, root_str, sources)?;
-        let (world, _) = world_guard.as_mut().unwrap();
-        typst::compile(world as &_)
-            .output
-            .map_err(|errors| format_diagnostics(&errors))?
-    };
-
+    let document = compile_for_export(root, sources.into())?;
     typst_pdf::pdf(&document, &PdfOptions::default()).map_err(|errors| format_diagnostics(&errors))
+}
+
+/// Image format of a page export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Svg,
+    Png,
+}
+
+impl ImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// Resolution of PNG exports: print quality.
+pub const PNG_DPI: f64 = 300.0;
+
+/// Compiles Typst source to one image per page, in page order.
+pub fn compile_to_images<'a>(
+    root: Option<&str>,
+    sources: impl Into<Sources<'a>>,
+    format: ImageFormat,
+) -> Result<Vec<Vec<u8>>, String> {
+    let document = compile_for_export(root, sources.into())?;
+    document
+        .pages()
+        .par_iter()
+        .map(|page| match format {
+            ImageFormat::Svg => {
+                Ok(typst_svg::svg(page, &typst_svg::SvgOptions::default()).into_bytes())
+            }
+            ImageFormat::Png => {
+                let options = typst_render::RenderOptions {
+                    pixel_per_pt: typst_utils::Scalar::new(PNG_DPI / 72.0),
+                    render_bleed: false,
+                };
+                typst_render::render(page, &options)
+                    .encode_png()
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .collect()
 }
 
 /// Compiles a Typst document to PDF and writes it to the specified output path
@@ -1187,16 +1236,8 @@ mod tests {
     use pdf_extract::extract_text;
     use tempfile::tempdir;
 
-    /// Serializes the tests that exercise the preview pipeline. `PREVIEW_WORLD`,
-    /// `LAST_PREVIEW_HASHES` and `SVG_CACHE` are process-global and the test
-    /// harness runs tests in parallel: without this lock a compile in one test
-    /// would swap the world / diff baseline under another, making the
-    /// page-diff assertions non-deterministic.
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
+    // Tests that exercise the preview pipeline hold this lock (see there).
+    use super::super::preview_test_lock;
 
     /// Compiles a preview and turns diagnostics into a readable panic message
     /// (`DiagnosticInfo` intentionally does not implement `Debug`).
@@ -1207,6 +1248,24 @@ mod tests {
                 diags.iter().map(|d| &d.message).collect::<Vec<_>>()
             )
         })
+    }
+
+    #[test]
+    fn exports_one_image_per_page() {
+        let _lock = preview_test_lock();
+        let src = "#set page(width: 100pt, height: 50pt)\nOne #pagebreak() Two";
+        let svgs = compile_to_images(None, src, ImageFormat::Svg).expect("svg export");
+        assert_eq!(svgs.len(), 2);
+        assert!(String::from_utf8_lossy(&svgs[0]).starts_with("<svg"));
+
+        let pngs = compile_to_images(None, src, ImageFormat::Png).expect("png export");
+        assert_eq!(pngs.len(), 2);
+        assert_eq!(&pngs[1][..8], b"\x89PNG\r\n\x1a\n");
+        // 100pt at 300 dpi: about 417 px wide (IHDR width, big-endian).
+        let width = u32::from_be_bytes(pngs[0][16..20].try_into().unwrap());
+        assert!((415..=418).contains(&width), "width {width}");
+
+        assert!(compile_to_images(None, "#panic(\"x\")", ImageFormat::Svg).is_err());
     }
 
     #[test]
