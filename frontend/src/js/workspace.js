@@ -28,6 +28,7 @@ import {
     isSaveBlockedByConflict,
     discardPendingSave,
     onSaved,
+    withoutAutosave,
 } from './project.js';
 
 /** @type {import('monaco-editor').editor.IStandaloneCodeEditor|null} */
@@ -345,6 +346,31 @@ export function closeDeletedFiles(relPath) {
     }
     applyMarkers();
     if (showedGone) notify();
+}
+
+/**
+ * Puts the content now on disk (`content`, written by a project-wide replace)
+ * into the open file `relPath`, as one undoable edit, without an autosave.
+ * Does nothing when the file is not open.
+ * @param {string} relPath
+ * @param {string} content
+ */
+export function applyDiskContent(relPath, content) {
+    const entry = _files.get(normalizePath(relPath));
+    if (!entry) return;
+    const { model } = entry;
+    entry.savedHash = hashText(content);
+    if (model.getValue() === content) return;
+    withoutAutosave(() => {
+        model.pushStackElement();
+        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: content }], () => null);
+        model.pushStackElement();
+    });
+}
+
+/** Project-relative paths of the files open in the editor. */
+export function getOpenPaths() {
+    return [..._files.keys()];
 }
 
 /**

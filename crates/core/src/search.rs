@@ -2,11 +2,13 @@
 //!
 //! Only text files a Typst project is written in are searched (sources,
 //! bibliographies, data), hidden files and folders are skipped, and symlinks
-//! are not followed: the search stays inside the project folder.
+//! are not followed: the search stays inside the project folder. The same
+//! files can have their matches replaced (`replace_in_project`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Extensions of the files searched.
 const TEXT_EXTENSIONS: &[&str] = &[
@@ -64,13 +66,7 @@ pub fn search_project(
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue; // not UTF-8, or vanished
         };
-        let rel = file
-            .strip_prefix(root)
-            .unwrap_or(&file)
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let rel = relative(root, &file);
         for (index, line) in text.lines().enumerate() {
             for (start, end) in find_all(line, &needle, case_sensitive) {
                 if results.hits.len() == max_hits {
@@ -179,6 +175,132 @@ fn hit(path: &str, index: usize, line: &str, start: usize, end: usize) -> Search
     }
 }
 
+/// What to replace in one file: every match, or the one match starting at
+/// `line`/`column` (1-based, UTF-16 column as in [`SearchHit`]).
+#[derive(Deserialize, Debug, Clone)]
+pub struct ReplaceTarget {
+    pub path: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub column: Option<u32>,
+}
+
+/// A file whose matches were replaced.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct ReplacedFile {
+    pub path: String,
+    pub count: u32,
+}
+
+/// A file that could not be written.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct ReplaceFailure {
+    pub path: String,
+    pub error: String,
+}
+
+/// Result of a replace: the files changed and the ones that failed.
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct ReplaceResults {
+    pub files: Vec<ReplacedFile>,
+    pub failed: Vec<ReplaceFailure>,
+}
+
+/// Replaces the matches of `query` (literal, as [`search_project`] finds
+/// them) by `replacement` in the `targets` of the project at `root`.
+///
+/// Matches are found again in the current file content, so a file edited
+/// since the search is replaced as it is now. A single-match target whose
+/// match moved or vanished changes nothing. Only the files the search
+/// visits can be written: other paths are ignored. Line endings are kept.
+pub fn replace_in_project(
+    root: &Path,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    targets: &[ReplaceTarget],
+) -> ReplaceResults {
+    let mut results = ReplaceResults::default();
+    if query.is_empty() || query.contains('\n') {
+        return results;
+    }
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    let allowed: BTreeMap<String, PathBuf> = files
+        .into_iter()
+        .map(|file| (relative(root, &file), file))
+        .collect();
+    // `None`: every match of the file. `Some(set)`: those matches only.
+    let mut wanted: BTreeMap<&str, Option<Vec<(u32, u32)>>> = BTreeMap::new();
+    for target in targets {
+        if !allowed.contains_key(&target.path) {
+            continue;
+        }
+        let slot = wanted
+            .entry(target.path.as_str())
+            .or_insert_with(|| Some(Vec::new()));
+        match (target.line, target.column, slot.as_mut()) {
+            (Some(line), Some(column), Some(list)) => list.push((line, column)),
+            (Some(_), Some(_), None) => {}
+            _ => *slot = None,
+        }
+    }
+    let needle = fold(query, case_sensitive);
+
+    for (path, only) in wanted {
+        let file = &allowed[path];
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut count = 0u32;
+        for (index, chunk) in text.split_inclusive('\n').enumerate() {
+            let body = chunk.trim_end_matches(['\n', '\r']);
+            let ending = &chunk[body.len()..];
+            let mut last = 0;
+            for (start, end) in find_all(body, &needle, case_sensitive) {
+                let column = body[..start].encode_utf16().count() as u32 + 1;
+                let take = only
+                    .as_ref()
+                    .is_none_or(|list| list.contains(&(index as u32 + 1, column)));
+                if take {
+                    out.push_str(&body[last..start]);
+                    out.push_str(replacement);
+                    last = end;
+                    count += 1;
+                }
+            }
+            out.push_str(&body[last..]);
+            out.push_str(ending);
+        }
+        if count == 0 {
+            continue;
+        }
+        match crate::fs::write_atomic(file, out.as_bytes()) {
+            Ok(()) => results.files.push(ReplacedFile {
+                path: path.to_owned(),
+                count,
+            }),
+            Err(e) => results.failed.push(ReplaceFailure {
+                path: path.to_owned(),
+                error: e.to_string(),
+            }),
+        }
+    }
+    results
+}
+
+/// Project-relative, `/`-separated path of `file`.
+fn relative(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +380,111 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
         let results = search_project(dir.path(), "hello", false, 100);
         assert!(results.hits.iter().all(|h| !h.path.starts_with("link")));
+    }
+
+    fn target(path: &str, at: Option<(u32, u32)>) -> ReplaceTarget {
+        ReplaceTarget {
+            path: path.into(),
+            line: at.map(|a| a.0),
+            column: at.map(|a| a.1),
+        }
+    }
+
+    #[test]
+    fn replaces_every_match_of_a_file_keeping_line_endings() {
+        let dir = project();
+        fs::write(dir.path().join("crlf.typ"), "hello\r\nHello hello\r\n").unwrap();
+        let results = replace_in_project(
+            dir.path(),
+            "hello",
+            "bonjour",
+            false,
+            &[target("crlf.typ", None), target("main.typ", None)],
+        );
+        assert_eq!(
+            results.files,
+            [
+                ReplacedFile {
+                    path: "crlf.typ".into(),
+                    count: 3
+                },
+                ReplacedFile {
+                    path: "main.typ".into(),
+                    count: 2
+                }
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("crlf.typ")).unwrap(),
+            "bonjour\r\nbonjour bonjour\r\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("main.typ")).unwrap(),
+            "= Intro\nbonjour World, bonjour again.\n"
+        );
+        // Not targeted: untouched.
+        assert!(
+            fs::read_to_string(dir.path().join("refs.bib"))
+                .unwrap()
+                .contains("hello")
+        );
+    }
+
+    #[test]
+    fn replaces_a_single_match_and_skips_a_moved_one() {
+        let dir = project();
+        let results = replace_in_project(
+            dir.path(),
+            "hello",
+            "X",
+            false,
+            &[
+                target("main.typ", Some((2, 14))),
+                target("refs.bib", Some((1, 1))),
+            ],
+        );
+        assert_eq!(
+            results.files,
+            [ReplacedFile {
+                path: "main.typ".into(),
+                count: 1
+            }]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("main.typ")).unwrap(),
+            "= Intro\nHello World, X again.\n"
+        );
+    }
+
+    #[test]
+    fn replace_ignores_paths_the_search_does_not_visit() {
+        let dir = project();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("x.typ"), "hello").unwrap();
+        let escape = format!(
+            "../{}/x.typ",
+            outside.path().file_name().unwrap().to_string_lossy()
+        );
+        let results = replace_in_project(
+            dir.path(),
+            "hello",
+            "X",
+            false,
+            &[
+                target(".git/config.toml", None),
+                target("image.png", None),
+                target(&escape, None),
+                target("missing.typ", None),
+            ],
+        );
+        assert!(results.files.is_empty() && results.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("x.typ")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".git/config.toml")).unwrap(),
+            "hello"
+        );
     }
 }

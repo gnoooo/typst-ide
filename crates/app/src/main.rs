@@ -198,6 +198,7 @@ fn main() {
             preview::complete,
             preview::hover,
             search::search_in_project,
+            search::replace_in_project,
             export::export_images,
             fs::open_folder_dialog,
             fs::create_project,

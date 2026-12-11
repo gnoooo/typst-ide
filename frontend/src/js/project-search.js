@@ -9,7 +9,7 @@
  */
 
 import { t } from '../i18n/index.js';
-import { openModal } from './modal.js';
+import { openModal, showConfirm } from './modal.js';
 import { showToast } from './toast.js';
 import { getCurrentProject, flushPendingSave } from './project.js';
 
@@ -48,13 +48,30 @@ function previewEl(hit) {
     return line;
 }
 
+/** Small icon button replacing a match or a file. */
+function replaceButton(label, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'project-search-replace-one';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.textContent = '⇄';
+    btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClick();
+    });
+    return btn;
+}
+
 /**
  * Renders the results into `list`.
  * @param {HTMLElement} list
  * @param {{hits: Array<object>, truncated: boolean}} results
  * @param {(hit: object) => void} onChoose
+ * @param {{file: (path: string) => void, hit: (hit: object) => void}|null} [onReplace]
+ *   Replace buttons, shown in replace mode only.
  */
-export function renderResults(list, results, onChoose) {
+export function renderResults(list, results, onChoose, onReplace = null) {
     list.replaceChildren();
     const groups = groupByFile(results.hits);
     for (const group of groups) {
@@ -65,6 +82,7 @@ export function renderResults(list, results, onChoose) {
         count.className = 'project-search-count';
         count.textContent = String(group.hits.length);
         header.appendChild(count);
+        if (onReplace) header.appendChild(replaceButton(t('search.replace_file'), () => onReplace.file(group.path)));
         list.appendChild(header);
         for (const hit of group.hits) {
             const item = document.createElement('li');
@@ -76,7 +94,9 @@ export function renderResults(list, results, onChoose) {
             lineNo.textContent = String(hit.line);
             btn.append(lineNo, previewEl(hit));
             btn.addEventListener('click', () => onChoose(hit));
+            item.className = 'project-search-item';
             item.appendChild(btn);
+            if (onReplace) item.appendChild(replaceButton(t('search.replace_hit'), () => onReplace.hit(hit)));
             list.appendChild(item);
         }
     }
@@ -96,8 +116,11 @@ export function summary(results, query) {
  * @param {object} opts
  * @param {string} [opts.initial] Query to start with (the editor selection)
  * @param {(hit: {path: string, line: number, column: number, length: number}) => void} opts.onReveal
+ * @param {(files: Array<{path: string, content: string}>) => void} [opts.onReplaced]
+ *   Called with the new content of the replaced files that are open.
+ * @param {() => string[]} [opts.getOpenPaths] Project-relative open files
  */
-export function openProjectSearch({ initial = '', onReveal }) {
+export function openProjectSearch({ initial = '', onReveal, onReplaced = () => {}, getOpenPaths = () => [] }) {
     if (!getCurrentProject()) {
         showToast(t('search.no_project'), 'info');
         return null;
@@ -120,30 +143,124 @@ export function openProjectSearch({ initial = '', onReveal }) {
     const caseBox = document.createElement('input');
     caseBox.type = 'checkbox';
     caseLabel.append(caseBox, 'Aa');
-    row.append(input, caseLabel);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'project-search-toggle';
+    toggle.title = t('search.toggle_replace');
+    toggle.setAttribute('aria-label', t('search.toggle_replace'));
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.textContent = '⇄';
+    row.append(input, caseLabel, toggle);
+
+    const replaceRow = document.createElement('div');
+    replaceRow.className = 'project-search-row project-search-replace-row';
+    replaceRow.hidden = true;
+    const replaceInput = document.createElement('input');
+    replaceInput.type = 'text';
+    replaceInput.className = 'project-search-input project-search-replacement';
+    replaceInput.placeholder = t('search.replace_placeholder');
+    replaceInput.setAttribute('aria-label', t('search.replace_placeholder'));
+    replaceInput.spellcheck = false;
+    const replaceAll = document.createElement('button');
+    replaceAll.type = 'button';
+    replaceAll.className = 'project-search-replace-all';
+    replaceAll.textContent = t('search.replace_all');
+    replaceAll.disabled = true;
+    replaceRow.append(replaceInput, replaceAll);
 
     const status = document.createElement('div');
     status.className = 'project-search-status';
     status.setAttribute('role', 'status');
     const list = document.createElement('ul');
     list.className = 'project-search-results';
-    body.append(row, status, list);
+    body.append(row, replaceRow, status, list);
 
     const modal = openModal({ title: t('search.title'), body, width: '640px' });
     let timer = null;
     let seq = 0;
     let last = { hits: [], truncated: false };
+    let lastQuery = '';
+    let replacing = false;
 
     const choose = (hit) => {
         modal.close();
         onReveal(hit);
+    };
+    const replaceMode = () => !replaceRow.hidden;
+    const render = () => {
+        renderResults(list, last, choose, replaceMode() ? { file: replaceFile, hit: replaceHit } : null);
+        replaceAll.disabled = replacing || !last.hits.length;
+    };
+
+    /**
+     * Replaces `targets` (`{path, line?, column?}`), reports the outcome,
+     * hands the open files their new content and searches again.
+     */
+    const replace = async (targets) => {
+        if (replacing || !targets.length) return;
+        replacing = true;
+        render();
+        try {
+            if (!(await flushPendingSave())) {
+                showToast(t('search.replace_save_first'), 'error');
+                return;
+            }
+            const result = await invoke('replace_in_project', {
+                query: lastQuery,
+                replacement: replaceInput.value,
+                caseSensitive: caseBox.checked,
+                targets,
+            });
+            const open = new Set(getOpenPaths());
+            const changed = result.files.filter(f => open.has(f.path));
+            const contents = [];
+            for (const file of changed) {
+                const project = getCurrentProject();
+                if (!project) break;
+                try {
+                    const content = await invoke('read_file', { path: `${project.path}/${file.path}` });
+                    contents.push({ path: file.path, content });
+                } catch (e) {
+                    console.warn('[replace] reload failed', file.path, e);
+                }
+            }
+            onReplaced(contents);
+            const count = result.files.reduce((n, f) => n + f.count, 0);
+            if (result.failed.length) {
+                showToast(t('search.replace_failed', { files: result.failed.map(f => f.path).join(', ') }), 'error');
+            }
+            if (count) showToast(t('search.replace_done', { count, files: result.files.length }), 'success');
+        } catch (e) {
+            console.warn('[replace] failed', e);
+            showToast(t('search.replace_failed', { files: String(e) }), 'error');
+        } finally {
+            replacing = false;
+            await run();
+        }
+    };
+    const replaceHit = (hit) => replace([{ path: hit.path, line: hit.line, column: hit.column }]);
+    const replaceFile = (path) => replace([{ path }]);
+    const replaceEverywhere = async () => {
+        const files = groupByFile(last.hits).map(g => g.path);
+        if (!files.length) return;
+        const ok = await showConfirm({
+            title: t('search.replace_all'),
+            message: t(last.truncated ? 'search.replace_confirm_truncated' : 'search.replace_confirm', {
+                query: lastQuery,
+                replacement: replaceInput.value,
+                files: files.length,
+            }),
+            confirmLabel: t('search.replace_all'),
+        });
+        if (ok) await replace(files.map(path => ({ path })));
     };
     const run = async () => {
         const query = input.value;
         const mine = ++seq;
         if ([...query].length < MIN_QUERY) {
             last = { hits: [], truncated: false };
-            renderResults(list, last, choose);
+            lastQuery = query;
+            render();
             status.textContent = summary(last, query);
             return;
         }
@@ -157,7 +274,8 @@ export function openProjectSearch({ initial = '', onReveal }) {
         }
         if (mine !== seq) return; // a newer query is on its way
         last = results;
-        renderResults(list, results, choose);
+        lastQuery = query;
+        render();
         status.textContent = summary(results, query);
     };
     const schedule = () => {
@@ -167,6 +285,14 @@ export function openProjectSearch({ initial = '', onReveal }) {
 
     input.addEventListener('input', schedule);
     caseBox.addEventListener('change', run);
+    toggle.addEventListener('click', () => {
+        replaceRow.hidden = !replaceRow.hidden;
+        toggle.setAttribute('aria-expanded', String(replaceMode()));
+        toggle.classList.toggle('active', replaceMode());
+        render();
+        if (replaceMode()) replaceInput.focus();
+    });
+    replaceAll.addEventListener('click', replaceEverywhere);
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && last.hits.length) {
             e.preventDefault();

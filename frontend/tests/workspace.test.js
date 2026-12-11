@@ -13,6 +13,9 @@ class FakeModel {
     getValueLength() { return this.value.length; }
     setValue(v) { this.value = v; }
     dispose() { this.disposed = true; }
+    getFullModelRange() { return { all: true }; }
+    pushStackElement() { this.stack = (this.stack ?? 0) + 1; }
+    pushEditOperations(_sel, [{ text }]) { this.value = text; this.onChange?.(); return null; }
 }
 vi.mock('monaco-editor', () => ({
     Uri: { from: (parts) => parts },
@@ -47,7 +50,7 @@ function fakeEditor() {
     const listeners = [];
     return {
         getModel: () => model,
-        setModel: (m) => { model = m; },
+        setModel: (m) => { model = m; m.onChange = () => { if (model === m) listeners.forEach(fn => fn()); }; },
         getValue: () => model.getValue(),
         setValue: (v) => { model.setValue(v); listeners.forEach(fn => fn()); },
         /** Simulates typing: changes the shown model and fires the content event. */
@@ -296,5 +299,29 @@ describe('autosave', () => {
         release();
         await vi.advanceTimersByTimeAsync(800);
         expect(disk['main.typ']).toBe('v2');
+    });
+});
+
+describe('applyDiskContent (project-wide replace)', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('puts the new disk content in the open file as an undoable edit, without autosave', async () => {
+        const { ws, editor } = await setup();
+        disk['main.typ'] = 'replaced';
+        ws.applyDiskContent('main.typ', 'replaced');
+        expect(editor.getValue()).toBe('replaced');
+        expect(editor.getModel().stack).toBe(2);
+        expect(ws.isDirty('main.typ')).toBe(false);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(saves()).toEqual([]);
+        expect(ws.getOpenPaths()).toEqual(['main.typ']);
+    });
+
+    it('ignores files that are not open', async () => {
+        const { ws, editor } = await setup();
+        ws.applyDiskContent('chapters/intro.typ', 'x');
+        expect(editor.getValue()).toBe(disk['main.typ']);
+        expect(ws.getOpenPaths()).toEqual(['main.typ']);
     });
 });

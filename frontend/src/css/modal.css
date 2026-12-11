@@ -465,3 +465,47 @@
     color: var(--text);
     border-radius: 2px;
 }
+.project-search-toggle,
+.project-search-replace-one,
+.project-search-replace-all {
+    padding: 2px 8px;
+    color: var(--text);
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+}
+.project-search-toggle.active {
+    background: var(--accent-hover);
+}
+.project-search-replace-all {
+    padding: 6px 10px;
+    white-space: nowrap;
+}
+.project-search-replace-all:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+.project-search-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.project-search-file .project-search-replace-one,
+.project-search-item .project-search-replace-one {
+    padding: 0 6px;
+    font-size: 12px;
+    border-color: transparent;
+}
+.project-search-file .project-search-replace-one:hover,
+.project-search-item .project-search-replace-one:hover,
+.project-search-replace-one:focus-visible {
+    border-color: var(--border);
+}
+.project-search-file {
+    align-items: center;
+    gap: 8px;
+}
+.project-search-file .project-search-count {
+    margin-left: auto;
+}

@@ -50,6 +50,8 @@ import {
   getPreviewLength,
   setDiagnostics,
   onActiveFileChange,
+  applyDiskContent,
+  getOpenPaths,
   onPreviewTargetChange,
 } from "./workspace.js";
 import { initFileSwitcher, openSwitcher } from "./file-switcher.js";
@@ -269,8 +271,8 @@ async function main() {
   }
 
   // ## Project search ###############################################
-  // Opens with the selection (or the word at the cursor) and selects the
-  // chosen match once its file is shown.
+  // Opens with the selection and selects the chosen match once its file is
+  // shown. A replace updates the open files and recompiles.
   function searchInProject() {
     const model = editor.getModel();
     const selection = editor.getSelection();
@@ -285,6 +287,11 @@ async function main() {
           startLineNumber: line, startColumn: column,
           endLineNumber: line, endColumn: column + length,
         });
+      },
+      getOpenPaths,
+      onReplaced: (files) => {
+        for (const { path, content } of files) applyDiskContent(path, content);
+        forceCompile();
       },
     });
   }

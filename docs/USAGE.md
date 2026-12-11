@@ -120,6 +120,10 @@ image per page (PNG at 300 dpi). The pages of `report.png` are named
   the headings of the file. Type to filter, `Enter` to jump.
 - **Search in project**: `Ctrl+Shift+F` (or **Edit > Search in project**)
   finds a text in every file of the project and opens the chosen match.
+  The **⇄** button shows a replacement field. Each match and each file then
+  get their own replace button, and **Replace all** changes every file found
+  after asking. In the files open in the editor, `Ctrl+Z` undoes it. The
+  other files are written directly.
 - **Word count**: the line under the editor shows the words and characters of
   the file, or of the selection. Markup, code, math and comments do not count.
 - **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar
@@ -165,7 +169,7 @@ count, so a `//` inside a string or a URL never creates a marker.
 | `Ctrl+S` | export the PDF |
 | `Ctrl+R` | compile now |
 | `Ctrl+Space` | autocompletion |
-| `Ctrl+Shift+F` | search in the project files |
+| `Ctrl+Shift+F` | search and replace in the project files |
 | `Ctrl+Shift+H` | document outline |
 | `Ctrl+E` | show or hide the console |
 | `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | bold, italic, underline |
