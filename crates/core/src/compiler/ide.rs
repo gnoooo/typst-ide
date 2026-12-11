@@ -16,8 +16,8 @@ use typst_ide::{CompletionKind, Tooltip};
 use typst_layout::PagedDocument;
 
 use super::compile::{
-    Sources, current_dir, last_document, load_sources, monaco_pos_to_byte, preview_world_cache,
-    source_byte_to_line_col,
+    Sources, current_dir, last_document, load_sources, preview_world_cache,
+    source_byte_to_line_col, source_pos_to_byte,
 };
 
 /// Most completions returned at once: Monaco filters them as the user types,
@@ -92,8 +92,7 @@ fn with_source<T>(
     load_sources(&mut guard, root, sources).ok()?;
     let (world, _) = guard.as_ref()?;
     let source = world.source(project_file_id(cursor_path).ok()?).ok()?;
-    let text = source.text();
-    let offset = monaco_pos_to_byte(text, line, column);
+    let offset = source_pos_to_byte(&source, line, column);
     Some(f(world, document.as_deref(), &source, offset))
 }
 
@@ -274,7 +273,9 @@ mod tests {
     #[test]
     fn requests_while_a_compile_runs_give_up_unless_explicit() {
         let _lock = super::super::preview_test_lock();
-        let busy = preview_world_cache().lock().unwrap();
+        let busy = preview_world_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let src = "#tex";
         assert!(complete_at(None, Sources::main_only(src), 1, 5, false).is_none());
         assert!(hover_at(None, Sources::main_only("#text(red)[x]"), 1, 3).is_none());

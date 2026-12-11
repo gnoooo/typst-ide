@@ -759,12 +759,19 @@ fn jump_for_cursor(
     line: u32,
     column: u32,
 ) -> Option<JumpPos> {
-    let line_start = source
-        .lines()
-        .line_to_byte(line.saturating_sub(1) as usize)
-        .unwrap_or(0);
-    let offset = line_start + monaco_pos_to_byte(&source.text()[line_start..], 1, column);
+    let offset = source_pos_to_byte(source, line, column);
     find_precise_cursor_position(document, source, offset)
+}
+
+/// Byte offset of the Monaco position `line:column` in `source`. The line is
+/// found with the source's line index, so only that line is scanned. A line
+/// past the end is the end of the text.
+pub(super) fn source_pos_to_byte(source: &typst::syntax::Source, line: u32, column: u32) -> usize {
+    let text = source.text();
+    match source.lines().line_to_byte(line.saturating_sub(1) as usize) {
+        Some(start) => start + monaco_pos_to_byte(&text[start..], 1, column),
+        None => text.len(),
+    }
 }
 
 /// Jump position of the editor cursor in the last compiled preview document,
@@ -1529,6 +1536,16 @@ mod tests {
         assert_eq!(images.len(), 1, "typst-svg output format changed? {svg}");
         let image = preview_image(&format!("{:032x}", images[0])).unwrap();
         assert_eq!(image.data.as_slice(), png.as_slice());
+    }
+
+    #[test]
+    fn source_positions_use_the_line_index() {
+        let source = typst::syntax::Source::detached("ab\n\u{e9}t\u{e9}\nz");
+        assert_eq!(source_pos_to_byte(&source, 1, 2), 1);
+        // UTF-16 column 3 of "été" is after "ét" (é is 2 bytes).
+        assert_eq!(source_pos_to_byte(&source, 2, 3), 3 + 3);
+        assert_eq!(source_pos_to_byte(&source, 3, 2), source.text().len());
+        assert_eq!(source_pos_to_byte(&source, 9, 1), source.text().len());
     }
 
     /// The jump must land where Typst itself places content inserted at the
