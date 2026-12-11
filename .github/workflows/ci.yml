@@ -47,7 +47,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '20.20.2'
+          node-version: '24.24.0'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -64,15 +64,17 @@ jobs:
         run: npm run build
 
       - name: Check versions consistency and formatting
-        # cargo check omis : clippy et les tests compilent déjà tout le workspace
+        # cargo check omis : clippy (--all-targets, dans check) et les tests compilent déjà tout le workspace
         run: ./manage.sh check --no-cargo-check
-
-      - name: Lint (clippy)
-        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Audit frontend dependencies
         working-directory: frontend
         run: npm audit
+
+      - name: Audit Rust dependencies
+        run: |
+          command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
+          cargo audit
 
       - name: Run tests
         run: ./manage.sh test rust
