@@ -19,5 +19,6 @@ pub mod preview;
 pub mod preview_window;
 pub mod project_paths;
 pub mod search;
+pub mod spell;
 pub mod templates;
 pub mod themes;

@@ -129,6 +129,13 @@ image per page (PNG at 300 dpi). The pages of `report.png` are named
   import** writes `#import "@preview/name:version": *` at the cursor, for the
   version chosen in the list. The list is downloaded once a day and the last
   copy is used offline.
+- **Spell checking**: unknown words of the text are underlined. Code, math,
+  raw text, labels, references, links and comments are not checked. On an
+  underlined word, `Ctrl+.` or right-click > **Spelling suggestions** lists
+  the corrections and **Add to dictionary** (your words are kept for every
+  language). **View > Spell checking** turns it on or off, and **View >
+  Spelling language** switches between French and English. The language
+  follows the interface until you choose one.
 - **Word count**: the line under the editor shows the words and characters of
   the file, or of the selection. Markup, code, math and comments do not count.
 - **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar

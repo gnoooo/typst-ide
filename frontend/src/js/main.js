@@ -31,6 +31,7 @@ import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
 import { registerTypstAssist } from "./typst-assist.js";
 import { openProjectSearch } from "./project-search.js";
 import { openPackageBrowser } from "./package-browser.js";
+import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, setSpellLang, onSpellSettingsChange, LANGS as SPELL_LANGS } from "./spellcheck.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -57,7 +58,7 @@ import {
   onPreviewTargetChange,
 } from "./workspace.js";
 import { initFileSwitcher, openSwitcher } from "./file-switcher.js";
-import { t, initI18n, setLang } from '../i18n/index.js'
+import { t, initI18n, setLang, onLangChange } from '../i18n/index.js'
 
 async function main() {
   await initI18n()
@@ -254,6 +255,23 @@ async function main() {
   });
 
   initWordCount(editor);
+
+  // ## Spell checking (View menu) ###################################
+  initSpellcheck(editor);
+  const spellToggle = document.getElementById("spellcheck-toggle");
+  const spellLangLabel = document.getElementById("spellcheck-lang-label");
+  const showSpellSettings = () => {
+    if (spellToggle) spellToggle.checked = isSpellcheckEnabled();
+    if (spellLangLabel) spellLangLabel.textContent = t("menu.spellcheck_lang", { lang: t(`spell.lang_${getSpellLang()}`) });
+  };
+  showSpellSettings();
+  onSpellSettingsChange(showSpellSettings);
+  onLangChange(showSpellSettings);
+  spellToggle?.addEventListener("change", () => setSpellcheckEnabled(spellToggle.checked));
+  document.getElementById("spellcheck-lang-btn")?.addEventListener("click", () => {
+    const next = SPELL_LANGS[(SPELL_LANGS.indexOf(getSpellLang()) + 1) % SPELL_LANGS.length];
+    setSpellLang(next);
+  });
   registerOutline();
   addOutlineAction(editor, 'menu.outline');
   registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });

@@ -25,6 +25,7 @@ use commands::packages;
 use commands::preview;
 use commands::preview_window;
 use commands::search;
+use commands::spell;
 use commands::templates;
 use commands::themes;
 use state::{CompileState, HistoryDbState, NotesDbState, PdfExportPathState, ProjectRootState};
@@ -202,6 +203,10 @@ fn main() {
             search::replace_in_project,
             packages::package_index,
             packages::package_local_versions,
+            spell::spell_check,
+            spell::spell_suggest,
+            spell::spell_add_word,
+            spell::spell_preload,
             export::export_images,
             fs::open_folder_dialog,
             fs::create_project,
