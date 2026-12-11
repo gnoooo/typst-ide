@@ -967,6 +967,39 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn delete_removes_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&outside, "keep").unwrap();
+        let link = root.join("link.txt");
+        symlink(&outside, &link).unwrap();
+        super::set_project_root(app.handle(), &root);
+
+        super::delete_file_or_dir_from_roots(&link, &[root.as_path()]).unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "keep");
+    }
+
+    #[test]
+    fn delete_refuses_the_allowed_root_itself() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        super::set_project_root(app.handle(), &root);
+
+        assert!(super::delete_file_or_dir_from_roots(&root, &[root.as_path()]).is_err());
+        assert!(root.is_dir());
+    }
+
     // -----------------------------------------------------------
     // rename_no_overwrite (a move must never replace an existing file)
     // -----------------------------------------------------------
@@ -1302,11 +1335,33 @@ pub fn create_dir(app: tauri::AppHandle, dir_path: String) -> Result<(), String>
 /// Deletes a file or directory (recursively)
 #[tauri::command(async)]
 pub fn delete_file_or_dir(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let p = check_in_roots(&app, &path)?;
-    if p.is_dir() {
-        std::fs::remove_dir_all(p).map_err(|e| e.to_string())
+    let roots = allowed_roots(&app);
+    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    delete_file_or_dir_from_roots(Path::new(&path), &root_refs)
+}
+
+fn delete_file_or_dir_from_roots(path: &Path, roots: &[&Path]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| i18n::t("backend.fs.empty_path"))?;
+    let canonical_parent = assert_within(parent, roots)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| i18n::t("backend.fs.empty_path"))?;
+    let target = canonical_parent.join(name);
+    if !roots.iter().any(|root| {
+        std::fs::canonicalize(root).is_ok_and(|root| target != root && target.starts_with(root))
+    }) {
+        return Err(i18n::tf(
+            "backend.fs.outside_roots",
+            &[("path", &target.to_string_lossy())],
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+    if metadata.file_type().is_dir() {
+        std::fs::remove_dir_all(target).map_err(|e| e.to_string())
     } else {
-        std::fs::remove_file(p).map_err(|e| e.to_string())
+        std::fs::remove_file(target).map_err(|e| e.to_string())
     }
 }
 
