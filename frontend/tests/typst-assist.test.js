@@ -15,7 +15,7 @@ vi.mock('monaco-editor', () => ({
     },
 }));
 const invoke = vi.fn();
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a) => invoke(...a) }));
+globalThis.window = { __TAURI__: { core: { invoke: (...a) => invoke(...a) } } };
 
 const { toSuggestions, toHover, monacoKind, registerTypstAssist } = await import('../src/js/typst-assist.js');
 

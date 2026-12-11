@@ -28,6 +28,7 @@ import { showToast } from "./toast.js";
 import { initWordCount } from "./word-count.js";
 import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
 import { registerTypstAssist } from "./typst-assist.js";
+import { openProjectSearch } from "./project-search.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -252,6 +253,33 @@ async function main() {
   registerOutline();
   addOutlineAction(editor, t('menu.outline'));
   registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });
+
+  // ## Project search ###############################################
+  // Opens with the selection (or the word at the cursor) and selects the
+  // chosen match once its file is shown.
+  function searchInProject() {
+    const model = editor.getModel();
+    const selection = editor.getSelection();
+    const initial = model && selection && !selection.isEmpty()
+      ? model.getValueInRange(selection)
+      : '';
+    openProjectSearch({
+      initial,
+      onReveal: async ({ path, line, column, length }) => {
+        await revealSourcePosition({ path, line, column });
+        editor.setSelection({
+          startLineNumber: line, startColumn: column,
+          endLineNumber: line, endColumn: column + length,
+        });
+      },
+    });
+  }
+  editor.addAction({
+    id: "typst-search-project",
+    label: t('menu.search_project'),
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF],
+    run: () => searchInProject(),
+  });
   notifySaveIndicator(false);
 
   // ## Shortcuts ##################################################
@@ -279,6 +307,7 @@ async function main() {
   bindMenuAction("action-replace", () =>editor.getAction("editor.action.startFindReplaceAction")?.run());
   bindMenuAction("action-goto", () => editor.getAction("editor.action.gotoLine")?.run());
   bindMenuAction("action-outline", () => openOutline(editor));
+  bindMenuAction("action-search-project", () => searchInProject());
   bindMenuAction("action-comment", () => editor.getAction("editor.action.commentLine")?.run());
 
   bindMenuAction("manage-bibliography", () => openBibliography());

@@ -10,7 +10,9 @@
  */
 
 import * as monaco from 'monaco-editor';
-import { invoke } from '@tauri-apps/api/core';
+
+/** Backend call, looked up at call time (`withGlobalTauri`). */
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
 /** Characters after which Typst has something to complete. */
 export const TRIGGER_CHARACTERS = ['#', '.', '@', '<', '(', ',', ':', '"', '/', '$'];

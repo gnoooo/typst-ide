@@ -23,6 +23,7 @@ use commands::fs;
 use commands::misc;
 use commands::preview;
 use commands::preview_window;
+use commands::search;
 use commands::templates;
 use commands::themes;
 use state::{CompileState, HistoryDbState, NotesDbState, PdfExportPathState, ProjectRootState};
@@ -196,6 +197,7 @@ fn main() {
             preview::resolve_preview_click,
             preview::complete,
             preview::hover,
+            search::search_in_project,
             fs::open_folder_dialog,
             fs::create_project,
             fs::open_project,
