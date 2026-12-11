@@ -52,6 +52,9 @@ export function createEditor(container) {
         lineNumbersMinChars: 4,
         contextmenu: true,
         copyWithSyntaxHighlighting: false,
+        // Hovers, suggestions and quick fixes may overflow the editor (the
+        // first lines would otherwise cut the hover above them).
+        fixedOverflowWidgets: true,
     });
 
     // In the AppImage (tauri:// protocol), WebKitGTK denies navigator.clipboard.readText()

@@ -57,17 +57,21 @@ const flush = () => new Promise(r => setTimeout(r, 0));
 
 describe('settings', () => {
     beforeEach(() => storage.clear());
-    it('is on by default and follows the UI language until one is chosen', () => {
+    it('is on and automatic by default, the UI language until a file tells', () => {
         expect(spell.isSpellcheckEnabled()).toBe(true);
+        expect(spell.getSpellLang()).toBe('auto');
         uiLang = 'de';
-        expect(spell.getSpellLang()).toBe('fr');
+        expect(spell.getEffectiveSpellLang(null)).toBe('fr');
         uiLang = 'en';
-        expect(spell.getSpellLang()).toBe('en');
+        expect(spell.getEffectiveSpellLang(null)).toBe('en');
         invoke.mockResolvedValue([]);
         spell.setSpellLang('fr');
         expect(spell.getSpellLang()).toBe('fr');
+        expect(spell.getEffectiveSpellLang(null)).toBe('fr');
         spell.setSpellLang('xx');
         expect(spell.getSpellLang()).toBe('fr');
+        spell.setSpellLang('auto');
+        expect(spell.getSpellLang()).toBe('auto');
     });
 });
 
@@ -113,5 +117,35 @@ describe('checking the editor', () => {
         await registered['typst.spell.addWord'](null, 'mott');
         expect(invoke).toHaveBeenCalledWith('spell_add_word', { word: 'mott' });
         expect(invoke).toHaveBeenLastCalledWith('spell_check', expect.anything());
+    });
+});
+
+describe('automatic language', () => {
+    beforeEach(() => { storage.clear(); invoke.mockReset(); });
+
+    it('checks with the language found in the file, and keeps it when unsure', async () => {
+        const model = fakeModel('Texte du fichier principal.');
+        model.uri = 'file:///auto.typ';
+        const editor = fakeEditor(model);
+        spell.initSpellcheck(editor);
+        uiLang = 'en';
+        const changed = vi.fn();
+        spell.onSpellSettingsChange(changed);
+        invoke.mockImplementation(async (cmd) => (cmd === 'spell_detect' ? 'fr' : []));
+        await spell.recheck();
+        expect(invoke).toHaveBeenCalledWith('spell_detect', { text: model.text });
+        expect(invoke).toHaveBeenLastCalledWith('spell_check', { lang: 'fr', text: model.text });
+        expect(spell.getEffectiveSpellLang(model)).toBe('fr');
+        expect(changed).toHaveBeenCalled();
+
+        invoke.mockImplementation(async (cmd) => (cmd === 'spell_detect' ? null : []));
+        model.version = 2;
+        await spell.recheck();
+        expect(invoke).toHaveBeenLastCalledWith('spell_check', { lang: 'fr', text: model.text });
+
+        invoke.mockImplementation(async (cmd) => (cmd === 'spell_suggest' ? [] : undefined));
+        const marker = { owner: 'spell', startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 6 };
+        await spell.codeActions(model, { markers: [marker] });
+        expect(invoke).toHaveBeenCalledWith('spell_suggest', { lang: 'fr', word: 'Texte' });
     });
 });

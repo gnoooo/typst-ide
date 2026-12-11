@@ -7,7 +7,7 @@
 - **Autocompletion and tooltips** : Typst's own completion engine suggests functions, parameters, fields, symbols, fonts, project files, packages and document labels, with their documentation. Hovering a name shows its documentation or value.
 - **Search and replace in project** (`Ctrl+Shift+F`) : finds a text in every file of the project and opens the chosen match. The **⇄** button replaces one match, one file or every file found. Open files can be undone with `Ctrl+Z`.
 - **Typst Universe packages** : **Edit > Typst Universe packages…** searches the official package list by name, keyword or description, and inserts the `#import` of the chosen version at the cursor. The list is kept for a day and still works offline.
-- **Spell checking** : unknown words of the text are underlined, in French or English. Code, math, raw text, labels, links and comments are left out. `Ctrl+.` or right-click > **Spelling suggestions** lists the corrections and **Add to dictionary**. It can be turned off and its language chosen in the **View** menu.
+- **Spell checking** : unknown words of the text are underlined, in French or English. Code, math, raw text, labels, links and comments are left out. `Ctrl+.` or right-click > **Spelling suggestions** lists the corrections and **Add to dictionary**. The language is found for each file (its `#set text(lang: ..)`, else its words), or chosen in the **View** menu, where the checker can also be turned off.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 - **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
 
@@ -27,6 +27,7 @@
 - **Language switch** : the editor commands (`F1` palette, right-click menu) take the new language at once.
 - **Writing helpers** : completion and tooltips no longer wait for a compile in progress (`Ctrl+Space` still does), and find the cursor faster in long files.
 - **Rename while typing** : what is typed during a rename or move is written to the new file instead of recreating the old one.
+- **Editor popups** : the documentation, error and quick fix popups of the first lines are no longer cut by the top of the editor.
 - **Move a folder** : the references to the files of a moved or renamed folder (`#include "chapters/intro.typ"`) are updated again in the editor.
 - **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.

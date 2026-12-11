@@ -119,6 +119,55 @@ pub fn check(lang: Lang, text: &str) -> Vec<Misspelling> {
     found
 }
 
+/// Words of the prose sampled to guess the language of a file.
+const DETECT_SAMPLE: usize = 300;
+
+/// The language of the Typst source `text`, for the "automatic" spelling
+/// language: the one it declares (`#set text(lang: "fr")`), else the
+/// dictionary that knows clearly more of its words. `None` when neither
+/// stands out (too little text, or another language).
+pub fn detect(text: &str) -> Option<Lang> {
+    if let Some(lang) = declared_lang(text) {
+        return Some(lang);
+    }
+    if text.len() > MAX_TEXT_SIZE {
+        return None;
+    }
+    let sample: Vec<&str> = prose_runs(text)
+        .into_iter()
+        .flat_map(|(start, end)| {
+            words(&text[start..end])
+                .into_iter()
+                .map(move |(from, to)| &text[start + from..start + to])
+        })
+        .take(DETECT_SAMPLE)
+        .collect();
+    let known = |lang: Lang| {
+        let dictionary = dictionary(lang).read().unwrap_or_else(|p| p.into_inner());
+        sample.iter().filter(|w| is_correct(&dictionary, w)).count()
+    };
+    let (fr, en) = (known(Lang::Fr), known(Lang::En));
+    // Short words exist in both languages: ask for a clear lead.
+    let lead = (sample.len() / 10).max(2);
+    if fr >= en + lead {
+        Some(Lang::Fr)
+    } else if en >= fr + lead {
+        Some(Lang::En)
+    } else {
+        None
+    }
+}
+
+/// The language set by `lang: "xx"` (as in `#set text(lang: "fr")`), if it
+/// has a dictionary.
+fn declared_lang(text: &str) -> Option<Lang> {
+    text.match_indices("lang").find_map(|(at, _)| {
+        let rest = text[at + 4..].trim_start().strip_prefix(':')?;
+        let rest = rest.trim_start().strip_prefix('"')?;
+        Lang::parse(&rest[..rest.find('"')?])
+    })
+}
+
 /// Corrections for `word`, best first.
 pub fn suggest(lang: Lang, word: &str) -> Vec<String> {
     let dictionary = dictionary(lang).read().unwrap_or_else(|p| p.into_inner());
@@ -307,6 +356,27 @@ impl LineIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_the_language_of_a_file() {
+        assert_eq!(
+            detect("#set text(lang: \"en\")\nTexte du fichier."),
+            Some(Lang::En)
+        );
+        assert_eq!(
+            detect("#set text(font: \"x\", lang:\"fr-CA\")"),
+            Some(Lang::Fr)
+        );
+        let fr = "= Introduction\n\nTexte du fichier principal. Fin du document, avec une phrase assez longue pour décider.";
+        assert_eq!(detect(fr), Some(Lang::Fr));
+        let en = "= Introduction\n\nText of the main file. End of the document, with a sentence long enough to decide.";
+        assert_eq!(detect(en), Some(Lang::En));
+        // The main file of a split project: little prose, still French.
+        let main = "Texte du fichier principal.\n\n#include \"chapters/intro.typ\"\n\n= Conclusion\nFin du document.\n";
+        assert_eq!(detect(main), Some(Lang::Fr));
+        assert_eq!(detect("#let x = 1\n$ a + b $"), None);
+        assert_eq!(detect("#set text(lang: \"de\")\nHallo"), None);
+    }
 
     fn unknown(lang: Lang, text: &str) -> Vec<String> {
         check(lang, text).into_iter().map(|m| m.word).collect()

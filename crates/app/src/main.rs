@@ -208,6 +208,7 @@ fn main() {
             spell::spell_suggest,
             spell::spell_add_word,
             spell::spell_preload,
+            spell::spell_detect,
             update::check_update,
             update::update_check_default,
             export::export_images,

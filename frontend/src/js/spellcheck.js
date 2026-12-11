@@ -6,7 +6,9 @@
  *
  *  The quick fix list (Ctrl+. or right-click > Spelling suggestions) offers
  *  the corrections and "Add to dictionary". The checker can be turned off and
- *  its language chosen in the View menu (remembered).
+ *  its language chosen in the View menu (remembered). By default the language
+ *  is automatic: the one the file declares (`#set text(lang: ..)`), else the
+ *  one most of its words belong to (backend `spell_detect`), else the UI one.
  */
 
 import * as monaco from 'monaco-editor';
@@ -17,6 +19,8 @@ import { addTranslatedAction } from './editor-actions.js';
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
 export const LANGS = ['fr', 'en'];
+/** The choices of the View menu, in the order the menu entry cycles them. */
+export const LANG_CHOICES = ['auto', ...LANGS];
 const OWNER = 'spell';
 const DEBOUNCE_MS = 500;
 const ADD_COMMAND = 'typst.spell.addWord';
@@ -33,6 +37,8 @@ function preload(lang) {
 }
 let _timer = null;
 let _onChange = [];
+/** Language found for each file (by model URI) in automatic mode. */
+const _detected = new Map();
 
 /** Whether the checker is on (default: on). */
 export function isSpellcheckEnabled() {
@@ -43,15 +49,43 @@ export function isSpellcheckEnabled() {
     }
 }
 
-/** Dictionary language: the one chosen, else the UI language, else French. */
+/** The language chosen in the View menu: `auto` (default), `fr` or `en`. */
 export function getSpellLang() {
     let lang = null;
     try {
         lang = localStorage.getItem(LANG_KEY);
     } catch { /* default */ }
-    if (LANGS.includes(lang)) return lang;
+    return LANG_CHOICES.includes(lang) ? lang : 'auto';
+}
+
+/** The UI language when it has a dictionary, else French. */
+function fallbackLang() {
     const ui = getLang?.();
     return LANGS.includes(ui) ? ui : 'fr';
+}
+
+/** The dictionary used for `model` (the editor's file by default). */
+export function getEffectiveSpellLang(model = _editor?.getModel()) {
+    const choice = getSpellLang();
+    if (choice !== 'auto') return choice;
+    return (model && _detected.get(String(model.uri))) || fallbackLang();
+}
+
+/** In automatic mode, finds the language of `model` and remembers it. */
+async function detectLang(model, text) {
+    let lang = null;
+    try {
+        lang = await invoke('spell_detect', { text });
+    } catch (e) {
+        console.warn('[spell] language detection failed', e);
+    }
+    const key = String(model.uri);
+    const before = getEffectiveSpellLang(model);
+    if (LANGS.includes(lang)) _detected.set(key, lang);
+    // Too little text to tell: keep what was found before, else the UI one.
+    const now = getEffectiveSpellLang(model);
+    if (now !== before) for (const fn of _onChange) fn();
+    return now;
 }
 
 /** Registers `fn()`, called when the checker is turned on/off or changes language. */
@@ -70,9 +104,9 @@ export function setSpellcheckEnabled(on) {
 }
 
 export function setSpellLang(lang) {
-    if (!LANGS.includes(lang)) return;
+    if (!LANG_CHOICES.includes(lang)) return;
     try { localStorage.setItem(LANG_KEY, lang); } catch { /* not kept */ }
-    preload(lang);
+    preload(lang === 'auto' ? getEffectiveSpellLang() : lang);
     settingsChanged();
 }
 
@@ -107,16 +141,20 @@ export async function recheck() {
         return;
     }
     const version = model.getVersionId();
-    const lang = getSpellLang();
+    const choice = getSpellLang();
+    const text = model.getValue();
+    const lang = choice === 'auto' ? await detectLang(model, text) : choice;
+    if (model.isDisposed() || model.getVersionId() !== version || getSpellLang() !== choice) return;
     let found;
     try {
-        found = await invoke('spell_check', { lang, text: model.getValue() });
+        found = await invoke('spell_check', { lang, text });
     } catch (e) {
         console.warn('[spell] check failed', e);
         return;
     }
     // Typed meanwhile: the next check comes with the debounce.
-    if (model.isDisposed() || model.getVersionId() !== version || getSpellLang() !== lang) return;
+    if (model.isDisposed() || model.getVersionId() !== version
+        || getSpellLang() !== choice || getEffectiveSpellLang(model) !== lang) return;
     const list = Array.isArray(found) && isSpellcheckEnabled() ? toMarkers(found) : [];
     monaco.editor.setModelMarkers(model, OWNER, list);
 }
@@ -147,7 +185,7 @@ export async function codeActions(model, context) {
         const word = model.getValueInRange(marker);
         let suggestions = [];
         try {
-            suggestions = await invoke('spell_suggest', { lang: getSpellLang(), word });
+            suggestions = await invoke('spell_suggest', { lang: getEffectiveSpellLang(model), word });
         } catch { /* only "add" */ }
         suggestions.forEach((text, i) => actions.push({
             title: text,
@@ -202,6 +240,6 @@ export function initSpellcheck(editor) {
         run: (ed) => ed.getAction('editor.action.quickFix')?.run(),
     });
 
-    if (isSpellcheckEnabled()) preload(getSpellLang());
+    if (isSpellcheckEnabled()) preload(getEffectiveSpellLang());
     recheck();
 }

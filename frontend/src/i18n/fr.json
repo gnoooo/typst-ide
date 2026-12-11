@@ -56,6 +56,7 @@
   "menu.spellcheck_lang": "Langue du correcteur : {lang}",
   "spell.lang_fr": "français",
   "spell.lang_en": "anglais",
+  "spell.lang_auto": "Automatique ({lang})",
   "spell.unknown": "Mot inconnu : {word}",
   "spell.source": "orthographe",
   "spell.add": "Ajouter « {word} » au dictionnaire",

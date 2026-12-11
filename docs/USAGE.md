@@ -141,8 +141,10 @@ export next to the new ones.
   underlined word, `Ctrl+.` or right-click > **Spelling suggestions** lists
   the corrections and **Add to dictionary** (your words are kept for every
   language). **View > Spell checking** turns it on or off, and **View >
-  Spelling language** switches between French and English. The language
-  follows the interface until you choose one.
+  Spelling language** switches between automatic, French and English. In
+  automatic mode (the default), each file is checked in the language it sets
+  with `#set text(lang: "fr")`, else in the language most of its words belong
+  to, else in the language of the interface.
 - **Word count**: the line under the editor shows the words and characters of
   the file, or of the selection. Markup, code, math and comments do not count.
 - **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar

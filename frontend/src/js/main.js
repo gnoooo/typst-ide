@@ -32,7 +32,7 @@ import { registerTypstAssist } from "./typst-assist.js";
 import { openProjectSearch } from "./project-search.js";
 import { openPackageBrowser } from "./package-browser.js";
 import { initUpdateCheck } from "./update-check.js";
-import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, setSpellLang, onSpellSettingsChange, LANGS as SPELL_LANGS } from "./spellcheck.js";
+import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, getEffectiveSpellLang, setSpellLang, onSpellSettingsChange, LANG_CHOICES as SPELL_LANGS } from "./spellcheck.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -265,7 +265,13 @@ async function main() {
   const spellLangLabel = document.getElementById("spellcheck-lang-label");
   const showSpellSettings = () => {
     if (spellToggle) spellToggle.checked = isSpellcheckEnabled();
-    if (spellLangLabel) spellLangLabel.textContent = t("menu.spellcheck_lang", { lang: t(`spell.lang_${getSpellLang()}`) });
+    if (spellLangLabel) {
+      const choice = getSpellLang();
+      const lang = choice === "auto"
+        ? t("spell.lang_auto", { lang: t(`spell.lang_${getEffectiveSpellLang()}`) })
+        : t(`spell.lang_${choice}`);
+      spellLangLabel.textContent = t("menu.spellcheck_lang", { lang });
+    }
   };
   showSpellSettings();
   onSpellSettingsChange(showSpellSettings);

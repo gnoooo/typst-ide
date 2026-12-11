@@ -24,7 +24,7 @@ hand except themes.
 | Auto-compile | **View > Auto-compile** | off, compile with `Ctrl+R` |
 | Console on error | **View > Show console on error** | open the console when a compile fails |
 | Ignored errors | **View > Ignore errors** | terms for errors that never open the console |
-| Spell checking | **View > Spell checking**, **View > Spelling language** | on by default, French or English (follows the interface until chosen), see [Usage](USAGE.md#writing-helpers) |
+| Spell checking | **View > Spell checking**, **View > Spelling language** | on by default, automatic (language of each file), French or English, see [Usage](USAGE.md#writing-helpers) |
 | Check for updates at startup | **Help > Check at startup** | at most once a day, on by default for the AppImage and Windows builds only, see [Usage](USAGE.md#updates) |
 | Markers | **Edit > Manage markers** | keywords, labels and colors, see [Usage](USAGE.md#markers) |
 | Preview of the open file | file list (`Ctrl+P`) | per project, see [Usage](USAGE.md#multi-file-projects) |

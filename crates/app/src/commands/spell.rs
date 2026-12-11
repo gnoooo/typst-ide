@@ -47,6 +47,20 @@ pub async fn spell_check<R: tauri::Runtime>(
     .map_err(|e| e.to_string())
 }
 
+/// The language of `text` (`fr`, `en`), or nothing when it cannot be told:
+/// the "automatic" spelling language.
+#[tauri::command]
+pub async fn spell_detect(text: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        spell::detect(&text).map(|lang| match lang {
+            Lang::Fr => "fr".to_owned(),
+            Lang::En => "en".to_owned(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Corrections for `word` in `lang`.
 #[tauri::command]
 pub async fn spell_suggest<R: tauri::Runtime>(
