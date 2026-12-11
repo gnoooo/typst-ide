@@ -20,6 +20,8 @@
 - **Projects** : project paths and packages cannot read outside their folder, package archives are size-capped, and same-size edits in the middle of a small file are detected.
 - **History** : a history entry is kept when its notes cannot be removed.
 - **Export as images** : asks before replacing page files that already exist, and names the files of a previous, longer export that stay in the folder.
+- **Language switch** : the editor commands (`F1` palette, right-click menu) take the new language at once.
+- **Writing helpers** : completion and tooltips no longer wait for a compile in progress (`Ctrl+Space` still does), and find the cursor faster in long files.
 - **Rename while typing** : what is typed during a rename or move is written to the new file instead of recreating the old one.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 

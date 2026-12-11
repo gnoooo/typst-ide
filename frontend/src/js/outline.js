@@ -9,6 +9,7 @@
  *  outline works without a compile and on files that do not compile.
  */
 
+import { addTranslatedAction } from './editor-actions.js';
 import * as monaco from 'monaco-editor';
 
 /**
@@ -125,12 +126,12 @@ export function openOutline(editor) {
  * Ctrl+Shift+H ("headings") opens the outline. Monaco's own Ctrl+Shift+O is
  * taken by "Open a project" in this app.
  * @param {import('monaco-editor').editor.IStandaloneCodeEditor} editor
- * @param {string} label
+ * @param {string} labelKey Translation key of the label
  */
-export function addOutlineAction(editor, label) {
-    editor.addAction({
+export function addOutlineAction(editor, labelKey) {
+    addTranslatedAction(editor, {
         id: 'typst-outline',
-        label,
+        labelKey,
         keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyH],
         run: () => openOutline(editor),
     });

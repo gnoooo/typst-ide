@@ -37,12 +37,26 @@ function notifyBackendLang(lang) {
   }
 }
 
+const langListeners = []
+
+/** Registers `fn(lang)`, called after the UI language changed (`setLang`). */
+export function onLangChange(fn) {
+  langListeners.push(fn)
+}
+
 export function setLang(lang) {
   if (!locales[lang]) return
   currentLang = lang
   localStorage.setItem('lang', lang)
   document.documentElement.lang = lang
   applyI18n()
+  for (const fn of langListeners) {
+    try {
+      fn(lang)
+    } catch (e) {
+      console.error('[i18n] language listener failed', e)
+    }
+  }
   // Fire-and-forget: subsequent backend messages must use the new language.
   notifyBackendLang(lang)
 }

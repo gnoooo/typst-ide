@@ -18,7 +18,7 @@
  *   Ctrl+0          : Zoom reset
  */
 
-import { t } from '../i18n/index.js'
+import { addTranslatedAction } from "./editor-actions.js";
 import { toggleConsole } from "./toolbar.js";
 import { isToggleConsoleShortcut, isPlainTextField } from "./shortcut-keys.js";
 import {
@@ -58,104 +58,104 @@ export function registerShortcuts({
   const KM = monaco.KeyMod;
   const KC = monaco.KeyCode;
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "typst-bold",
-    label: t('shortcut.bold'),
+    labelKey: 'shortcut.bold',
     keybindings: [KM.CtrlCmd | KC.KeyB],
     run: (ed) => wrapSelection(ed, "*", "*"),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "typst-italic",
-    label: t('shortcut.italic'),
+    labelKey: 'shortcut.italic',
     keybindings: [KM.CtrlCmd | KC.KeyI],
     run: (ed) => wrapSelection(ed, "_", "_"),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "typst-underline",
-    label: t('shortcut.underline'),
+    labelKey: 'shortcut.underline',
     keybindings: [KM.CtrlCmd | KC.KeyU],
     run: (ed) => wrapSelection(ed, "#underline[", "]"),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "editor-comment",
-    label: t('shortcut.comment'),
+    labelKey: 'shortcut.comment',
     keybindings: [KM.CtrlCmd | KM.Shift | KC.Slash, KM.CtrlCmd | KC.Slash],
     run: (ed) => ed.getAction("editor.action.commentLine")?.run(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "typst-compile",
-    label: t('shortcut.compile'),
+    labelKey: 'shortcut.compile',
     keybindings: [KM.CtrlCmd | KC.KeyR],
     run: () => onCompile(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "webview-zoom-in",
-    label: t('shortcut.zoom_in'),
+    labelKey: 'shortcut.zoom_in',
     keybindings: [KM.CtrlCmd | KM.Shift | KC.Equal],
     run: () => webviewZoomIn(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "webview-zoom-out",
-    label: t('shortcut.zoom_out'),
+    labelKey: 'shortcut.zoom_out',
     keybindings: [KM.CtrlCmd | KM.Shift | KC.Minus, KM.CtrlCmd | KM.Shift | KC.Digit6],
     run: () => webviewZoomOut(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "webview-zoom-reset",
-    label: t('shortcut.zoom_reset'),
+    labelKey: 'shortcut.zoom_reset',
     keybindings: [KM.CtrlCmd | KM.Shift | KC.Digit0],
     run: () => webviewZoomReset(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "editor-zoom-in",
-    label: t('shortcut.editor_zoom_in'),
+    labelKey: 'shortcut.editor_zoom_in',
     keybindings: [KM.CtrlCmd | KM.Alt | KC.Equal],
     run: () => onEditorZoomIn(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "editor-zoom-out",
-    label: t('shortcut.editor_zoom_out'),
+    labelKey: 'shortcut.editor_zoom_out',
     keybindings: [KM.CtrlCmd | KM.Alt | KC.Minus, KM.CtrlCmd | KM.Alt | KC.Digit2],
     run: () => onEditorZoomOut(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "editor-zoom-reset",
-    label: t('shortcut.editor_zoom_reset'),
+    labelKey: 'shortcut.editor_zoom_reset',
     keybindings: [KM.CtrlCmd | KM.Alt | KC.Digit0],
     run: () => onEditorZoomReset(),
   });
 
   // Also listed in Monaco's command palette (F1).
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "workspace-open-file",
-    label: t('shortcut.open_file'),
+    labelKey: 'shortcut.open_file',
     keybindings: [KM.CtrlCmd | KC.KeyP],
     run: () => onOpenFileSwitcher?.(),
   });
 
   // ## Comment feature (keytags) ###################################
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "keytag-insert-comment",
-    label: t('shortcut.insert_comment'),
+    labelKey: 'shortcut.insert_comment',
     keybindings: [KM.CtrlCmd | KM.Shift | KC.KeyM],
     // Also exposed in the editor's context menu.
     contextMenuGroupId: "9_keytags",
     run: () => onInsertComment(),
   });
 
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "keytag-open-book",
-    label: t('shortcut.open_comment_book'),
+    labelKey: 'shortcut.open_comment_book',
     // No Monaco keybinding: WebKitGTK turns Ctrl+Alt+<letter> into AltGr
     // (µ on French layouts), so it is handled globally below.
     run: () => openMarkerBook(),

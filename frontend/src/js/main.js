@@ -3,6 +3,7 @@
  *  wires all modules together
  */
 
+import { addTranslatedAction } from "./editor-actions.js";
 import "../style.css";
 
 import * as monaco from 'monaco-editor';
@@ -253,7 +254,7 @@ async function main() {
 
   initWordCount(editor);
   registerOutline();
-  addOutlineAction(editor, t('menu.outline'));
+  addOutlineAction(editor, 'menu.outline');
   registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });
 
   // ## Image export ###############################################
@@ -295,9 +296,9 @@ async function main() {
       },
     });
   }
-  editor.addAction({
+  addTranslatedAction(editor, {
     id: "typst-search-project",
-    label: t('menu.search_project'),
+    labelKey: 'menu.search_project',
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF],
     run: () => searchInProject(),
   });
