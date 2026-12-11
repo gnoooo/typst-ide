@@ -486,6 +486,12 @@
   "backend.dialog.no_image_selected": "No image selected.",
   "backend.dialog.no_folder_selected": "No folder selected.",
 
+  "backend.export.save_images_title": "Export the pages as images",
+  "menu.export_svg": "Export pages as SVG...",
+  "menu.export_png": "Export pages as PNG...",
+  "export.images_done": "{count} pages exported: {first}",
+  "export.image_done": "Page exported: {first}",
+  "export.images_failed": "Image export failed: {error}",
   "backend.export.save_pdf_title": "Save as PDF",
   "backend.export.state_poisoned": "Export state is unavailable (internal lock poisoned).",
   "backend.export.no_destination": "No export destination: use “Export PDF as…”",

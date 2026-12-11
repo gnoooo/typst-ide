@@ -1,7 +1,7 @@
 // PDF export commands
 
 use crate::commands::preview::{ActiveFile, sources};
-use typst_ide_core::compiler::{catch_panic, compile_to_pdf};
+use typst_ide_core::compiler::{ImageFormat, catch_panic, compile_to_images, compile_to_pdf};
 
 use crate::commands::project_paths::compile_root;
 use crate::i18n;
@@ -104,4 +104,106 @@ pub async fn export_pdf<R: Runtime + 'static>(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Result of an image export: how many files were written, and the first.
+#[derive(serde::Serialize)]
+pub struct ImageExport {
+    pub count: usize,
+    pub first: String,
+}
+
+/// File of page `index` (0-based) out of `count`: the chosen path itself for
+/// a single page, `name-1.ext`, `name-2.ext`... otherwise (zero-padded so the
+/// files sort in page order).
+fn page_image_path(chosen: &std::path::Path, index: usize, count: usize) -> std::path::PathBuf {
+    if count == 1 {
+        return chosen.to_path_buf();
+    }
+    let stem = chosen
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = chosen
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let width = count.to_string().len();
+    chosen.with_file_name(format!("{stem}-{:0width$}.{ext}", index + 1))
+}
+
+/// Exports every page as an image (`format`: `svg` or `png`, see
+/// `ImageFormat`). The destination is chosen in a native dialog opened here:
+/// like `export_pdf`, the frontend cannot choose where files are written.
+/// `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn export_images<R: Runtime + 'static>(
+    app: tauri::AppHandle<R>,
+    source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
+    format: ImageFormat,
+) -> Result<Option<ImageExport>, String> {
+    let ext = format.extension();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title(i18n::t("backend.export.save_images_title"))
+            .add_filter(ext.to_uppercase(), &[ext])
+            .save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let chosen = if picked
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        picked
+    } else {
+        let mut name = picked.into_os_string();
+        name.push(format!(".{ext}"));
+        name.into()
+    };
+
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        let sources = sources(&main_path, &source, &active);
+        let images = catch_panic(|| compile_to_images(root.as_deref(), sources, format))
+            .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
+        let count = images.len();
+        for (index, bytes) in images.iter().enumerate() {
+            typst_ide_core::fs::write_atomic(page_image_path(&chosen, index, count), bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Some(ImageExport {
+            count,
+            first: page_image_path(&chosen, 0, count)
+                .to_string_lossy()
+                .into_owned(),
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::page_image_path;
+    use std::path::Path;
+
+    #[test]
+    fn pages_get_numbered_names_sorting_in_order() {
+        let chosen = Path::new("/out/report.png");
+        assert_eq!(page_image_path(chosen, 0, 1), Path::new("/out/report.png"));
+        assert_eq!(
+            page_image_path(chosen, 0, 3),
+            Path::new("/out/report-1.png")
+        );
+        assert_eq!(
+            page_image_path(chosen, 8, 12),
+            Path::new("/out/report-09.png")
+        );
+    }
 }

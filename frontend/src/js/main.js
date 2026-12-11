@@ -254,6 +254,20 @@ async function main() {
   addOutlineAction(editor, t('menu.outline'));
   registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });
 
+  // ## Image export ###############################################
+  // One file per page; the destination is picked in a native dialog by the
+  // backend. The export compiles what the PDF export compiles.
+  async function exportImages(format) {
+    try {
+      const result = await invoke("export_images", { ...getExportSources(), format });
+      if (!result) return; // dialog cancelled
+      const key = result.count === 1 ? "export.image_done" : "export.images_done";
+      showToast(t(key, { count: result.count, first: result.first }), "success");
+    } catch (e) {
+      showToast(t("export.images_failed", { error: String(e) }), "error");
+    }
+  }
+
   // ## Project search ###############################################
   // Opens with the selection (or the word at the cursor) and selects the
   // chosen match once its file is shown.
@@ -301,6 +315,8 @@ async function main() {
   bindMenuAction("new-project", () => createNewProject(resetWorkspace));
   bindMenuAction("open-project", () => openProject(resetWorkspace));
   bindMenuAction("export-pdf-as", () => savePdf(editor, true));
+  bindMenuAction("export-svg", () => exportImages("svg"));
+  bindMenuAction("export-png", () => exportImages("png"));
   bindMenuAction("action-undo", () => editor.trigger("", "undo", null));
   bindMenuAction("action-redo", () => editor.trigger("", "redo", null));
   bindMenuAction("action-search", () => editor.getAction("actions.find")?.run());

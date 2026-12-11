@@ -224,6 +224,7 @@ mod tests {
 
     #[test]
     fn completes_functions_and_parameters() {
+        let _lock = super::super::preview_test_lock();
         let src = "#tex";
         let result = complete_at(None, Sources::main_only(src), 1, 5, false)
             .expect("completions after #tex");
@@ -247,6 +248,7 @@ mod tests {
 
     #[test]
     fn hovers_show_function_docs() {
+        let _lock = super::super::preview_test_lock();
         let src = "#text(red)[x]";
         let hover = hover_at(None, Sources::main_only(src), 1, 3).expect("tooltip on text");
         assert!(matches!(hover, HoverInfo::Text(ref t) if !t.is_empty()));

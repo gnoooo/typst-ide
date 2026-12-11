@@ -189,6 +189,7 @@ pub const USED_KEYS: &[&str] = &[
     "backend.export.save_pdf_title",
     "backend.export.state_poisoned",
     "backend.export.no_destination",
+    "backend.export.save_images_title",
     // config
     "backend.config.export_title",
     "backend.config.import_title",

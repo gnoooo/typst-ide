@@ -487,6 +487,12 @@
   "backend.dialog.no_image_selected": "Aucune image sélectionnée.",
   "backend.dialog.no_folder_selected": "Aucun dossier sélectionné.",
 
+  "backend.export.save_images_title": "Exporter les pages en images",
+  "menu.export_svg": "Exporter les pages en SVG...",
+  "menu.export_png": "Exporter les pages en PNG...",
+  "export.images_done": "{count} pages exportées : {first}",
+  "export.image_done": "Page exportée : {first}",
+  "export.images_failed": "Échec de l'export en images : {error}",
   "backend.export.save_pdf_title": "Enregistrer en PDF",
   "backend.export.state_poisoned": "État d'export indisponible (verrou interne empoisonné).",
   "backend.export.no_destination": "Aucune destination d'export : utilisez « Exporter le PDF sous… »",

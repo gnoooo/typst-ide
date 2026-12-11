@@ -1141,29 +1141,78 @@ pub fn invalidate_preview_file_cache(path: Option<&str>) {
     }
 }
 
+/// Compiles the document of an export. `root` should be the open project
+/// directory.
+///
+/// Reuses the persistent preview world when the root matches: this keeps the
+/// file cache and comemo memoization warm, so repeated exports are fast.
+fn compile_for_export(root: Option<&str>, sources: Sources) -> Result<PagedDocument, String> {
+    let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
+    let mut world_guard = preview_world_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    load_sources(&mut world_guard, root_str, sources)?;
+    let (world, _) = world_guard.as_mut().unwrap();
+    typst::compile(world as &_)
+        .output
+        .map_err(|errors| format_diagnostics(&errors))
+}
+
 /// Compiles Typst source to raw PDF bytes
 /// `root` should be the open project directory.
 pub fn compile_to_pdf<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
 ) -> Result<Vec<u8>, String> {
-    let sources = sources.into();
-    let root_str = root.map(|r| r.to_owned()).unwrap_or_else(current_dir);
-
-    // Reuse the persistent preview world when the root matches: this keeps the
-    // file cache and comemo memoization warm, so repeated exports are fast.
-    let document: PagedDocument = {
-        let mut world_guard = preview_world_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        load_sources(&mut world_guard, root_str, sources)?;
-        let (world, _) = world_guard.as_mut().unwrap();
-        typst::compile(world as &_)
-            .output
-            .map_err(|errors| format_diagnostics(&errors))?
-    };
-
+    let document = compile_for_export(root, sources.into())?;
     typst_pdf::pdf(&document, &PdfOptions::default()).map_err(|errors| format_diagnostics(&errors))
+}
+
+/// Image format of a page export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Svg,
+    Png,
+}
+
+impl ImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// Resolution of PNG exports: print quality.
+pub const PNG_DPI: f64 = 300.0;
+
+/// Compiles Typst source to one image per page, in page order.
+pub fn compile_to_images<'a>(
+    root: Option<&str>,
+    sources: impl Into<Sources<'a>>,
+    format: ImageFormat,
+) -> Result<Vec<Vec<u8>>, String> {
+    let document = compile_for_export(root, sources.into())?;
+    document
+        .pages()
+        .par_iter()
+        .map(|page| match format {
+            ImageFormat::Svg => {
+                Ok(typst_svg::svg(page, &typst_svg::SvgOptions::default()).into_bytes())
+            }
+            ImageFormat::Png => {
+                let options = typst_render::RenderOptions {
+                    pixel_per_pt: typst_utils::Scalar::new(PNG_DPI / 72.0),
+                    render_bleed: false,
+                };
+                typst_render::render(page, &options)
+                    .encode_png()
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .collect()
 }
 
 /// Compiles a Typst document to PDF and writes it to the specified output path
@@ -1187,16 +1236,8 @@ mod tests {
     use pdf_extract::extract_text;
     use tempfile::tempdir;
 
-    /// Serializes the tests that exercise the preview pipeline. `PREVIEW_WORLD`,
-    /// `LAST_PREVIEW_HASHES` and `SVG_CACHE` are process-global and the test
-    /// harness runs tests in parallel: without this lock a compile in one test
-    /// would swap the world / diff baseline under another, making the
-    /// page-diff assertions non-deterministic.
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn preview_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
+    // Tests that exercise the preview pipeline hold this lock (see there).
+    use super::super::preview_test_lock;
 
     /// Compiles a preview and turns diagnostics into a readable panic message
     /// (`DiagnosticInfo` intentionally does not implement `Debug`).
@@ -1207,6 +1248,24 @@ mod tests {
                 diags.iter().map(|d| &d.message).collect::<Vec<_>>()
             )
         })
+    }
+
+    #[test]
+    fn exports_one_image_per_page() {
+        let _lock = preview_test_lock();
+        let src = "#set page(width: 100pt, height: 50pt)\nOne #pagebreak() Two";
+        let svgs = compile_to_images(None, src, ImageFormat::Svg).expect("svg export");
+        assert_eq!(svgs.len(), 2);
+        assert!(String::from_utf8_lossy(&svgs[0]).starts_with("<svg"));
+
+        let pngs = compile_to_images(None, src, ImageFormat::Png).expect("png export");
+        assert_eq!(pngs.len(), 2);
+        assert_eq!(&pngs[1][..8], b"\x89PNG\r\n\x1a\n");
+        // 100pt at 300 dpi: about 417 px wide (IHDR width, big-endian).
+        let width = u32::from_be_bytes(pngs[0][16..20].try_into().unwrap());
+        assert!((415..=418).contains(&width), "width {width}");
+
+        assert!(compile_to_images(None, "#panic(\"x\")", ImageFormat::Svg).is_err());
     }
 
     #[test]
