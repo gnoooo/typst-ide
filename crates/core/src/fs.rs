@@ -28,6 +28,11 @@ pub fn write_atomic<P: AsRef<Path>>(path: P, bytes: &[u8]) -> io::Result<()> {
         TMP_SEQ.fetch_add(1, Ordering::Relaxed),
     ));
     let mut tmp = File::create(&tmp_path)?;
+    // The rename replaces the target's inode: carry its permissions over, or a
+    // 0600 file would come back 0644 (and an executable would lose its bit).
+    if let Ok(meta) = std::fs::metadata(target) {
+        tmp.set_permissions(meta.permissions())?;
+    }
     tmp.write_all(bytes)?;
     tmp.sync_all()?;
     // no fsync of the parent dir a crash right after the rename may keep
@@ -54,6 +59,21 @@ mod tests {
             1,
             "no .tmp leftover"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_permissions_of_the_replaced_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("secret.typ");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_atomic(&p, b"new").unwrap();
+
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

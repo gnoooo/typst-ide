@@ -197,7 +197,7 @@ pub fn delete_template(app: tauri::AppHandle, name: String) -> Result<(), String
 /// Copies the full template folder (keeping its original name) into `dest_dir`,
 /// so it can be imported from a project via `#import "<name>/lib.typ": *`.
 /// If the destination folder already exists and `overwrite` is true, it is
-/// removed first (re-inserting the template updates it in the project).
+/// replaced (re-inserting the template updates it in the project).
 /// Returns the path of the copied folder.
 #[tauri::command(async)]
 pub fn copy_template_to_project(
@@ -221,17 +221,57 @@ pub fn copy_template_to_project(
         return Err(i18n::t("backend.templates.empty_destination"));
     }
     let dest = dest_base.join(&template_name);
-    if dest.exists() {
-        if !overwrite.unwrap_or(false) {
-            return Err(i18n::tf(
-                "backend.templates.folder_exists_in_project",
-                &[("name", &template_name)],
-            ));
-        }
-        std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+    if dest.exists() && !overwrite.unwrap_or(false) {
+        return Err(i18n::tf(
+            "backend.templates.folder_exists_in_project",
+            &[("name", &template_name)],
+        ));
     }
-    crate::commands::fs::copy_dir_recursive(&src, &dest)?;
+    copy_dir_replacing(&src, &dest)?;
     Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Copies `src` to `dest`, replacing an existing `dest` only once the copy is
+/// complete: the copy goes to a hidden staging sibling first, so a failed copy
+/// (disk full, unreadable file) leaves the current `dest` untouched. The old
+/// folder is moved aside before the swap and put back if the swap fails.
+/// Also correct when `src` and `dest` are the same folder.
+fn copy_dir_replacing(src: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| i18n::t("backend.templates.empty_destination"))?;
+    let name = dest
+        .file_name()
+        .ok_or_else(|| i18n::t("backend.templates.empty_destination"))?
+        .to_string_lossy()
+        .into_owned();
+    let pid = std::process::id();
+    let staging = parent.join(format!(".{name}.staging-{pid}"));
+    let backup = parent.join(format!(".{name}.old-{pid}"));
+    // Leftovers of a previous crash of this same pid are never user data.
+    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_dir_all(&backup);
+
+    if let Err(error) = crate::commands::fs::copy_dir_recursive(src, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let had_dest = std::fs::symlink_metadata(dest).is_ok();
+    if had_dest && let Err(error) = std::fs::rename(dest, &backup) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::rename(&staging, dest) {
+        if had_dest {
+            let _ = std::fs::rename(&backup, dest);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error.to_string());
+    }
+    if had_dest {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    Ok(())
 }
 
 /// Writes `lib.typ` (mandatory) and, depending on `test_typ`,
@@ -282,4 +322,63 @@ fn copy_assets(dest_dir: &Path, paths: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn copy_dir_replacing_swaps_in_the_new_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tpl");
+        let dest = dir.path().join("project/tpl");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(src.join("lib.typ"), "new").unwrap();
+        std::fs::write(dest.join("lib.typ"), "old").unwrap();
+        std::fs::write(dest.join("stale.typ"), "stale").unwrap();
+
+        super::copy_dir_replacing(&src, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dest.join("lib.typ")).unwrap(),
+            "new"
+        );
+        assert!(!dest.join("stale.typ").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("project"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("tpl")]);
+    }
+
+    #[test]
+    fn copy_dir_replacing_onto_itself_keeps_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tpl = dir.path().join("tpl");
+        std::fs::create_dir_all(&tpl).unwrap();
+        std::fs::write(tpl.join("lib.typ"), "keep").unwrap();
+
+        super::copy_dir_replacing(&tpl, &tpl).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(tpl.join("lib.typ")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn copy_dir_replacing_keeps_the_old_folder_when_the_copy_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("project/tpl");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("lib.typ"), "old").unwrap();
+
+        // A missing source makes the copy fail before anything is swapped.
+        assert!(super::copy_dir_replacing(&dir.path().join("missing"), &dest).is_err());
+
+        assert_eq!(
+            std::fs::read_to_string(dest.join("lib.typ")).unwrap(),
+            "old"
+        );
+    }
 }

@@ -216,6 +216,7 @@ pub fn import_templates_data(
     templates: HashMap<String, HashMap<String, EncodedFile>>,
 ) -> Result<TemplateImportSummary, String> {
     let root = templates_root(&app)?;
+    super::fs::check_in_roots(&app, &root.to_string_lossy())?;
     let mut summary = TemplateImportSummary {
         templates_created: 0,
         files_written: 0,
@@ -264,7 +265,7 @@ fn read_templates_tree(
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         let mut files = HashMap::new();
-        collect_template_files(&path, &mut files)?;
+        collect_template_files(&path, &path, &mut files)?;
         if !files.is_empty() {
             out.insert(name, files);
         }
@@ -274,20 +275,25 @@ fn read_templates_tree(
 
 /// Recursively walks `dir`, filling `files` with relative (forward-slash) paths.
 fn collect_template_files(
+    root: &Path,
     dir: &Path,
     files: &mut HashMap<String, EncodedFile>,
 ) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let rel = path
-            .strip_prefix(dir)
+            .strip_prefix(root)
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .replace('\\', "/");
-        if path.is_dir() {
-            collect_template_files(&path, files)?;
-        } else if path.is_file() {
+        if file_type.is_dir() {
+            collect_template_files(root, &path, files)?;
+        } else if file_type.is_file() {
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             let file = match String::from_utf8(bytes) {
                 Ok(text) => EncodedFile {
@@ -309,9 +315,11 @@ fn collect_template_files(
 /// Returns 1 when written, 0 when skipped because the file already exists.
 fn import_template_file(dir: &Path, rel: &str, file: &EncodedFile) -> Result<usize, String> {
     let dest = resolve_relative(dir, rel)?;
-    if dest.exists() {
+    if std::fs::symlink_metadata(&dest).is_ok() {
         return Ok(0);
     }
+
+    ensure_no_symlink_parents(dir, &dest)?;
 
     let content = match file.encoding.as_str() {
         "utf8" => file.content.as_bytes().to_vec(),
@@ -328,9 +336,46 @@ fn import_template_file(dir: &Path, rel: &str, file: &EncodedFile) -> Result<usi
 
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        super::fs::assert_within(parent, &[dir])?;
     }
-    std::fs::write(&dest, content).map_err(|e| e.to_string())?;
+    ensure_no_symlink_parents(dir, &dest)?;
+    let mut output = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(0),
+        Err(error) => return Err(error.to_string()),
+    };
+    std::io::Write::write_all(&mut output, &content).map_err(|e| e.to_string())?;
     Ok(1)
+}
+
+fn ensure_no_symlink_parents(root: &Path, dest: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(format!("symlinked template root: {}", root.display()));
+    }
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "missing destination parent".to_string())?;
+    let relative = parent.strip_prefix(root).map_err(|e| e.to_string())?;
+    let mut current = root.to_path_buf();
+    for component in std::iter::once(std::path::Component::CurDir).chain(relative.components()) {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => {
+                current.push(name);
+                if std::fs::symlink_metadata(&current)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Err(format!("symlinked template parent: {}", current.display()));
+                }
+            }
+            _ => return Err("invalid template parent".to_string()),
+        }
+    }
+    Ok(())
 }
 
 /// Joins `rel` (forward-slash separated, may contain subdirectories) onto
@@ -387,6 +432,55 @@ mod tests {
             "leftover temp file in {names:?}"
         );
         assert_eq!(names, vec!["typst-ide-config.json".to_string()]);
+    }
+
+    #[test]
+    fn template_export_keeps_nested_paths_and_same_named_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("chapters")).unwrap();
+        std::fs::create_dir_all(dir.path().join("appendix")).unwrap();
+        std::fs::write(dir.path().join("chapters/intro.typ"), "chapter").unwrap();
+        std::fs::write(dir.path().join("appendix/intro.typ"), "appendix").unwrap();
+
+        let mut files = HashMap::new();
+        collect_template_files(dir.path(), dir.path(), &mut files).unwrap();
+
+        assert_eq!(files["chapters/intro.typ"].content, "chapter");
+        assert_eq!(files["appendix/intro.typ"].content, "appendix");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn template_export_skips_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.typ"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.typ"),
+            dir.path().join("linked-file.typ"),
+        )
+        .unwrap();
+
+        let mut files = HashMap::new();
+        collect_template_files(dir.path(), dir.path(), &mut files).unwrap();
+
+        assert!(files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn template_import_refuses_symlinked_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked")).unwrap();
+        let file = EncodedFile {
+            encoding: "utf8".into(),
+            content: "must not escape".into(),
+        };
+
+        assert!(import_template_file(dir.path(), "linked/escape.typ", &file).is_err());
+        assert!(!outside.path().join("escape.typ").exists());
     }
 
     // ###########################################################

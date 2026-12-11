@@ -124,11 +124,25 @@ pub fn delete_history_entry(
     id: String,
 ) -> Result<(), String> {
     let history_conn = history_state.0.lock().map_err(|e| e.to_string())?;
-    if let Some(path) = history_db::get_entry_path(&history_conn, &id).map_err(|e| e.to_string())? {
-        let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
-        notes_db::delete_project_notes_for_path(&notes_conn, &path).map_err(|e| e.to_string())?;
+    let notes_conn = notes_state.0.lock().map_err(|e| e.to_string())?;
+    delete_entry_with_notes(&history_conn, &notes_conn, &id).map_err(|e| e.to_string())
+}
+
+/// The history row is deleted inside a transaction that only commits once the
+/// notes are gone: if the notes deletion fails, the entry stays in the history
+/// (the user can retry) instead of a project whose notes silently vanished.
+fn delete_entry_with_notes(
+    history_conn: &rusqlite::Connection,
+    notes_conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<()> {
+    let tx = history_conn.unchecked_transaction()?;
+    let path = history_db::get_entry_path(&tx, id)?;
+    history_db::delete_history_entry(&tx, id)?;
+    if let Some(path) = path {
+        notes_db::delete_project_notes_for_path(notes_conn, &path)?;
     }
-    history_db::delete_history_entry(&history_conn, &id).map_err(|e| e.to_string())
+    tx.commit()
 }
 
 #[tauri::command(async)]
@@ -176,6 +190,28 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         format!("{}/", link.display())
+    }
+
+    #[test]
+    fn a_failed_notes_purge_keeps_the_history_entry() {
+        let app = mock_app();
+        add_history_entry(
+            app.state::<HistoryDbState>(),
+            "Project".into(),
+            "/tmp/some-project".into(),
+        )
+        .unwrap();
+        let entries = get_history(app.state::<HistoryDbState>()).unwrap();
+        let id = entries[0].id.clone();
+
+        // A notes database without its table makes the purge fail.
+        let broken_notes = rusqlite::Connection::open_in_memory().unwrap();
+        let history = app.state::<HistoryDbState>();
+        let history_conn = history.0.lock().unwrap();
+        assert!(delete_entry_with_notes(&history_conn, &broken_notes, &id).is_err());
+        drop(history_conn);
+
+        assert_eq!(get_history(app.state::<HistoryDbState>()).unwrap().len(), 1);
     }
 
     #[cfg(unix)]
