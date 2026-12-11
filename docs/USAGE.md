@@ -124,6 +124,11 @@ image per page (PNG at 300 dpi). The pages of `report.png` are named
   get their own replace button, and **Replace all** changes every file found
   after asking. In the files open in the editor, `Ctrl+Z` undoes it. The
   other files are written directly.
+- **Typst Universe packages**: **Edit > Typst Universe packages…** searches
+  the official package list by name, keyword or description. **Insert
+  import** writes `#import "@preview/name:version": *` at the cursor, for the
+  version chosen in the list. The list is downloaded once a day and the last
+  copy is used offline.
 - **Word count**: the line under the editor shows the words and characters of
   the file, or of the selection. Markup, code, math and comments do not count.
 - **Bold, italic, underline**: `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, or the toolbar

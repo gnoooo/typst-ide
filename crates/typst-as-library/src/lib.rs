@@ -66,7 +66,7 @@ static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 ///
 /// Flatpak apps get their cache root from `$CACHE_DIRECTORY`; elsewhere the
 /// user's own cache is preferred over the world-writable temp directory.
-fn package_cache_dir() -> PathBuf {
+pub fn package_cache_dir() -> PathBuf {
     std::env::var_os("CACHE_DIRECTORY")
         .map(PathBuf::from)
         .or_else(dirs::cache_dir)
@@ -77,7 +77,7 @@ fn package_cache_dir() -> PathBuf {
 
 /// Typst's standard package data directory (`~/.local/share/typst/packages` on
 /// Linux), where manually installed packages (including `@local/...`) live.
-fn package_data_dir() -> Option<PathBuf> {
+pub fn package_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("typst").join("packages"))
 }
 

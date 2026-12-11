@@ -30,6 +30,7 @@ import { initWordCount } from "./word-count.js";
 import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
 import { registerTypstAssist } from "./typst-assist.js";
 import { openProjectSearch } from "./project-search.js";
+import { openPackageBrowser } from "./package-browser.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -302,6 +303,30 @@ async function main() {
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF],
     run: () => searchInProject(),
   });
+  // ## Typst Universe packages #######################################
+  // The import line goes at the cursor, on its own line when the cursor is
+  // at the start of one.
+  function browsePackages() {
+    openPackageBrowser({
+      onInsert: (text, name) => {
+        const position = editor.getPosition();
+        if (!position) return;
+        const atLineStart = position.column === 1;
+        editor.executeEdits("package-browser", [{
+          range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column),
+          text: atLineStart ? `${text}\n` : text,
+          forceMoveMarkers: true,
+        }]);
+        editor.focus();
+        showToast("success", t("packages.inserted", { name }));
+      },
+    });
+  }
+  addTranslatedAction(editor, {
+    id: "typst-packages",
+    labelKey: 'menu.packages',
+    run: () => browsePackages(),
+  });
   notifySaveIndicator(false);
 
   // ## Shortcuts ##################################################
@@ -332,6 +357,7 @@ async function main() {
   bindMenuAction("action-goto", () => editor.getAction("editor.action.gotoLine")?.run());
   bindMenuAction("action-outline", () => openOutline(editor));
   bindMenuAction("action-search-project", () => searchInProject());
+  bindMenuAction("action-packages", () => browsePackages());
   bindMenuAction("action-comment", () => editor.getAction("editor.action.commentLine")?.run());
 
   bindMenuAction("manage-bibliography", () => openBibliography());

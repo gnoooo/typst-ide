@@ -509,3 +509,69 @@
 .project-search-file .project-search-count {
     margin-left: auto;
 }
+
+/* ## Package browser ##################################################### */
+.package-browser {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+}
+.package-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+.package-item {
+    padding: 8px 4px;
+    border-bottom: 1px solid var(--border);
+}
+.package-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.package-name {
+    font-family: monospace;
+    color: var(--text);
+}
+.package-version {
+    padding: 1px 4px;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 4px);
+}
+.package-badge {
+    padding: 0 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+}
+.package-description {
+    margin: 4px 0 2px;
+    font-size: 13px;
+    color: var(--text);
+}
+.package-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.package-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+}
+.package-actions .btn {
+    padding: 2px 10px;
+    font-size: 12px;
+}
+.package-more {
+    padding: 8px 4px;
+    font-size: 12px;
+    color: var(--text-muted);
+}

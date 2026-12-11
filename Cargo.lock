@@ -828,6 +828,7 @@ dependencies = [
  "typst-render",
  "typst-svg",
  "typst-utils",
+ "ureq",
  "uuid",
 ]
 

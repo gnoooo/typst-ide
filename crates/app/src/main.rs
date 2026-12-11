@@ -21,6 +21,7 @@ use commands::db;
 use commands::export;
 use commands::fs;
 use commands::misc;
+use commands::packages;
 use commands::preview;
 use commands::preview_window;
 use commands::search;
@@ -199,6 +200,8 @@ fn main() {
             preview::hover,
             search::search_in_project,
             search::replace_in_project,
+            packages::package_index,
+            packages::package_local_versions,
             export::export_images,
             fs::open_folder_dialog,
             fs::create_project,

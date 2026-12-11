@@ -6,6 +6,7 @@
 
 - **Autocompletion and tooltips** : Typst's own completion engine suggests functions, parameters, fields, symbols, fonts, project files, packages and document labels, with their documentation. Hovering a name shows its documentation or value.
 - **Search and replace in project** (`Ctrl+Shift+F`) : finds a text in every file of the project and opens the chosen match. The **⇄** button replaces one match, one file or every file found. Open files can be undone with `Ctrl+Z`.
+- **Typst Universe packages** : **Edit > Typst Universe packages…** searches the official package list by name, keyword or description, and inserts the `#import` of the chosen version at the cursor. The list is kept for a day and still works offline.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 
 ### Editor

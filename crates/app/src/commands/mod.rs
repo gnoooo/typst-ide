@@ -14,6 +14,7 @@ pub mod db;
 pub mod export;
 pub mod fs;
 pub mod misc;
+pub mod packages;
 pub mod preview;
 pub mod preview_window;
 pub mod project_paths;
