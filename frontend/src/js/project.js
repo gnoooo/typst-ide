@@ -94,6 +94,19 @@ let _inFlightSave = null;
 let _lastSaveError = null;
 
 /**
+ * Set by file-sync.js: `(absolutePath) => boolean`, true while an external
+ * change conflict is shown for that file. The autosave then keeps the content
+ * pending instead of overwriting the external edits. Passed as a callback
+ * because file-sync already imports this module (no import cycle).
+ * @type {((path: string) => boolean)|null}
+ */
+let _saveConflictGuard = null;
+
+export function setSaveConflictGuard(fn) {
+    _saveConflictGuard = fn;
+}
+
+/**
  * Schedule an autosave (debounced, 800 ms).
  * Accepts a getter function instead of the content string so that
  * editor.getValue() is deferred to when the debounce actually fires.
@@ -198,6 +211,15 @@ async function saveNow(content, relPath, seq) {
     try {
         // Without a project the scratch content goes to {app-data}/draft.typ instead.
         const filePath = proj ? `${proj.path}/${relPath ?? proj.typFile}` : await draftFilePath();
+        // External change conflict shown for this file: never overwrite it.
+        // Keep the content pending until the user chooses Save or Reload.
+        if (_saveConflictGuard?.(filePath)) {
+            if (_pendingContentGetter == null) {
+                _pendingContentGetter = () => content;
+                _pendingPath = relPath;
+            }
+            return false;
+        }
         const hash = await invoke('save_file', { path: filePath, content });
         if (typeof hash === 'string') {
             onSavedListeners.forEach(fn => fn({ path: filePath, hash }));

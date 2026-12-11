@@ -14,6 +14,7 @@ let getValue;      // spy on the editor serialization
 let saveListeners; // onSaved listeners registered by file-sync
 let saveInFlight;
 let buttonsGroup;
+let conflictGuard; // save guard registered by file-sync into project.js
 
 vi.mock('../src/i18n/index.js', () => ({ t: (k) => k }));
 vi.mock('../src/js/modal.js', () => ({ showConfirm: vi.fn(async () => true) }));
@@ -34,6 +35,7 @@ vi.mock('../src/js/project.js', () => ({
     notifySaveIndicator: vi.fn(),
     onProjectChange: vi.fn(),
     onSaved: (fn) => saveListeners.push(fn),
+    setSaveConflictGuard: (fn) => { conflictGuard = fn; },
 }));
 
 const invoke = vi.fn(async (cmd) => {
@@ -70,6 +72,7 @@ describe('file-sync polling', () => {
         invoke.mockClear();
         saveListeners = [];
         saveInFlight = false;
+        conflictGuard = null;
         editorText = 'hello';
         getValue = vi.fn(() => editorText);
         disk = { stat: '5:1', hash: await hashOf('hello') };
@@ -116,6 +119,21 @@ describe('file-sync polling', () => {
         disk = { stat: '8:4', hash: await hashOf('external') };
         await vi.advanceTimersByTimeAsync(2000);
         expect(buttonsGroup.hidden).toBe(false);
+    });
+
+    it('blocks the autosave of the conflicted file while the buttons are shown', async () => {
+        await load();
+        disk = { stat: '8:4', hash: await hashOf('external') };
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(buttonsGroup.hidden).toBe(false);
+        expect(conflictGuard(PATH)).toBe(true);
+        expect(conflictGuard('/proj/other.typ')).toBe(false);
+        // Our own save resolves the conflict: the guard lifts.
+        saveListeners.forEach((fn) => fn({ path: PATH, hash: disk.hash }));
+        disk = { stat: '9:6', hash: disk.hash };
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(buttonsGroup.hidden).toBe(true);
+        expect(conflictGuard(PATH)).toBe(false);
     });
 
     it('accepts an external write identical to the editor content', async () => {

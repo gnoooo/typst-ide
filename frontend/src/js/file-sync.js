@@ -26,6 +26,7 @@ import {
     notifySaveIndicator,
     onProjectChange,
     onSaved,
+    setSaveConflictGuard,
 } from './project.js';
 import { hashText } from './file-hash.js';
 import {
@@ -45,6 +46,8 @@ let _lastSavedHash = null;
 let _lastStat = null;
 /** A check is running (polls never overlap on a slow disk). */
 let _checking = false;
+/** Absolute path of the file whose external-change conflict is shown. */
+let _conflictPath = null;
 
 function buttons() {
     return {
@@ -56,6 +59,9 @@ function buttons() {
 
 /** Toggle visibility of the conflict buttons and their tooltips */
 function setButtonsVisible(visible) {
+    // While visible, the autosave must not overwrite the conflicted file
+    // (see setSaveConflictGuard in project.js).
+    _conflictPath = visible ? currentFilePath() : null;
     const { group, save, reload } = buttons();
     if (!group || !save || !reload) return;
     group.hidden = !visible;
@@ -209,6 +215,7 @@ async function handleReload() {
  */
 export function initFileSync() {
     setButtonsVisible(false);
+    setSaveConflictGuard((path) => path != null && path === _conflictPath);
 
     onSaved(({ path, hash }) => {
         if (path === currentFilePath()) _lastSavedHash = hash;
