@@ -133,12 +133,28 @@ container), [Windows](windows-build.md) (MinGW, container MSVC, VM) and
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, pull request | frontend tests and build, `manage.sh check`, clippy, npm audit, Rust tests |
+| `ci.yml` | push to `main` or `dev`, pull request | frontend tests and build, `manage.sh check`, clippy, npm and Rust dependency audits, Rust tests |
 | `release.yml` | `v*` tag | builds every bundle (Linux in `ubuntu-22.04`, Windows on `windows-latest`), publishes the GitHub release with `SHA256SUMS` |
 | `flatpak.yml` | `v*` tag | verification build of the Flatpak for x86_64 and aarch64 (the published build is made by Flathub) |
 
 The CI uses the same pinned tools as the local container, the only difference
 being that Windows is compiled natively with MSVC.
+
+### Pull requests
+
+Pull requests target `dev`. The `check-and-test` job of `ci.yml` must pass
+before one can be merged into `dev` or `main` (a GitHub rule, the repository
+admin can still push directly). For a first-time contributor, GitHub waits for
+the maintainer's approval before running the CI at all, so read the changes
+first.
+
+The template in `.github/pull_request_template.md` lists what a reviewer
+expects: how the change was tried in the app, on which system, and the usual
+chores (changelog, both translations, regenerated sources).
+
+`cargo audit` fails on any known vulnerability. An advisory that cannot be
+fixed here (one coming from Typst itself, for example) is ignored in
+`.cargo/audit.toml`, with the reason and the condition to remove it.
 
 ## Cutting a release
 
