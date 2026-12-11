@@ -27,6 +27,7 @@ import {
     onProjectChange,
     onSaved,
     setSaveConflictGuard,
+    withoutAutosave,
 } from './project.js';
 import { hashText } from './file-hash.js';
 import {
@@ -196,7 +197,7 @@ async function handleReload() {
 
     try {
         const content = await invoke('read_file', { path });
-        editor.setValue(content);
+        withoutAutosave(() => editor.setValue(content));
         _lastSavedHash = hashText(content);
         setActiveSavedHash(_lastSavedHash);
         _lastStat = null;

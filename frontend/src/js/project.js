@@ -101,6 +101,24 @@ let _lastSaveError = null;
  * @type {((path: string) => boolean)|null}
  */
 let _saveConflictGuard = null;
+/** Set while the editor content is replaced by what is already on disk. */
+let _autosaveSuppressed = false;
+
+/**
+ * Runs `fn` (which replaces the editor content with the disk content, e.g.
+ * "Reload from disk") without scheduling an autosave: the change listener
+ * fires synchronously inside `setValue`, and rewriting identical content
+ * would only mark the file unsaved for 800 ms.
+ */
+export function withoutAutosave(fn) {
+    _autosaveSuppressed = true;
+    try {
+        return fn();
+    } finally {
+        _autosaveSuppressed = false;
+    }
+}
+
 /** The last save was held back by an external change conflict. */
 let _blockedByConflict = false;
 
@@ -128,6 +146,7 @@ export function setSaveConflictGuard(fn) {
  * @param {string|null} [relPath] - Project-relative file (null: main file)
  */
 export function scheduleAutosave(contentOrGetter, relPath = null) {
+    if (_autosaveSuppressed) return;
     if (pendingSave && _pendingPath !== relPath) {
         clearTimeout(saveTimer);
         const previous = _pendingContentGetter?.();

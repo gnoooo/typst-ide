@@ -36,6 +36,7 @@ vi.mock('../src/js/project.js', () => ({
     onProjectChange: vi.fn(),
     onSaved: (fn) => saveListeners.push(fn),
     setSaveConflictGuard: (fn) => { conflictGuard = fn; },
+    withoutAutosave: (fn) => fn(),
 }));
 
 const invoke = vi.fn(async (cmd) => {

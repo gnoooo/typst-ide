@@ -76,6 +76,14 @@ describe('autosave under an external-change conflict', () => {
         expect(invoke).toHaveBeenCalledWith('save_file', { path: '/proj/main.typ', content: 'typed' });
     });
 
+    it('a reload from disk does not schedule a save', async () => {
+        const mod = await load();
+        mod.withoutAutosave(() => mod.scheduleAutosave('from disk', 'main.typ'));
+        await vi.advanceTimersByTimeAsync(800);
+        expect(invoke).not.toHaveBeenCalled();
+        expect(await mod.flushPendingSave()).toBe(true);
+    });
+
     it('writes normally when no guard is registered', async () => {
         const mod = await load();
         mod.scheduleAutosave('typed', 'main.typ');
