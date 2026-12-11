@@ -56,11 +56,16 @@ pub enum HoverInfo {
 
 /// Runs `f` on the preview world with `sources` loaded, on the source of the
 /// file the cursor is in, at the byte offset of the Monaco position.
+///
+/// The preview world is busy while a compile runs. Unless `wait`, the request
+/// then gives up at once (`None`): a completion list typed past, or a
+/// tooltip, is not worth a delay, and the editor asks again on the next key.
 fn with_source<T>(
     root: Option<&str>,
     sources: Sources,
     line: u32,
     column: u32,
+    wait: bool,
     f: impl FnOnce(&typst_as_library::TypstWrapperWorld, Option<&PagedDocument>, &Source, usize) -> T,
 ) -> Option<T> {
     let root = root.map(str::to_owned).unwrap_or_else(current_dir);
@@ -74,9 +79,16 @@ fn with_source<T>(
         .filter(|last| last.source_path == cursor_path)
         .map(|last| last.document.clone());
 
-    let mut guard = preview_world_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let cache = preview_world_cache();
+    let mut guard = if wait {
+        cache.lock().unwrap_or_else(|p| p.into_inner())
+    } else {
+        match cache.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    };
     load_sources(&mut guard, root, sources).ok()?;
     let (world, _) = guard.as_ref()?;
     let source = world.source(project_file_id(cursor_path).ok()?).ok()?;
@@ -87,7 +99,8 @@ fn with_source<T>(
 
 /// Completions at the Monaco position `line:column` of the cursor file.
 /// `explicit` is true when the user asked for them (Ctrl+Space): Typst then
-/// also completes in places where it would stay quiet while typing.
+/// also completes in places where it would stay quiet while typing, and the
+/// request waits for a running compile instead of giving up.
 pub fn complete_at<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
@@ -100,6 +113,7 @@ pub fn complete_at<'a>(
         sources.into(),
         line,
         column,
+        explicit,
         |world, document, source, offset| {
             let (from, completions) =
                 typst_ide::autocomplete(world, document, source, offset, explicit)?;
@@ -124,7 +138,8 @@ pub fn complete_at<'a>(
     .flatten()
 }
 
-/// Tooltip for the Monaco position `line:column` of the cursor file.
+/// Tooltip for the Monaco position `line:column` of the cursor file. None
+/// while a compile runs.
 pub fn hover_at<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
@@ -136,6 +151,7 @@ pub fn hover_at<'a>(
         sources.into(),
         line,
         column,
+        false,
         |world, document, source, offset| {
             // Monaco hovers the character after the mouse position.
             let tooltip = typst_ide::tooltip(world, document, source, offset, Side::After)
@@ -253,5 +269,22 @@ mod tests {
         let hover = hover_at(None, Sources::main_only(src), 1, 3).expect("tooltip on text");
         assert!(matches!(hover, HoverInfo::Text(ref t) if !t.is_empty()));
         assert!(hover_at(None, Sources::main_only("plain words"), 1, 3).is_none());
+    }
+
+    #[test]
+    fn requests_while_a_compile_runs_give_up_unless_explicit() {
+        let _lock = super::super::preview_test_lock();
+        let busy = preview_world_cache().lock().unwrap();
+        let src = "#tex";
+        assert!(complete_at(None, Sources::main_only(src), 1, 5, false).is_none());
+        assert!(hover_at(None, Sources::main_only("#text(red)[x]"), 1, 3).is_none());
+        // Ctrl+Space waits for the compile to end.
+        let explicit = std::thread::spawn(|| {
+            complete_at(None, Sources::main_only("#tex"), 1, 5, true).is_some()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!explicit.is_finished());
+        drop(busy);
+        assert!(explicit.join().unwrap());
     }
 }
