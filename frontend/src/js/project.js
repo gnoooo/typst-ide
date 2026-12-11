@@ -70,10 +70,6 @@ export async function readDraft() {
 //     localStorage.setItem('project-history', JSON.stringify(projectHistory));
 // }
 
-// export function getProjectHistory() {
-//     return projectHistory;
-// }
-
 // ## Save ##########################################################
 
 let saveTimer = null;

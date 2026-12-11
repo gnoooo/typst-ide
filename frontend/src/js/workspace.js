@@ -158,11 +158,6 @@ export function setActiveSavedHash(hash) {
     if (entry) entry.savedHash = hash;
 }
 
-/** Project-relative paths of the open files. */
-export function getOpenPaths() {
-    return [..._files.keys()];
-}
-
 /** Whether `relPath` has content the autosave has not written yet. */
 export function isDirty(relPath) {
     const entry = _files.get(relPath);
@@ -183,11 +178,6 @@ function mainModel() {
 /** Content of the main file (the editor content without project). */
 export function getMainContent() {
     return mainModel()?.getValue() ?? _editor?.getValue() ?? '';
-}
-
-/** Length of the main file, without serializing it. */
-export function getMainLength() {
-    return mainModel()?.getValueLength() ?? 0;
 }
 
 /** Length of the file the preview compiles, without serializing it. */
