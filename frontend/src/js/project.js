@@ -389,11 +389,6 @@ async function loadProject(info, setEditorContent) {
     sessionStorage.removeItem("pdf-export-path");
     // addToHistory(currentProject);
 
-    // Update UI
-    const nameEl = document.getElementById('project-name');
-    if (nameEl) nameEl.textContent = info.name;
-    const pathEl = document.getElementById('status-project-path');
-    if (pathEl) pathEl.textContent = `${info.path}/${info.typ_file}`;
     notifySaveIndicator(false);
 
     setEditorContent(info.content);
