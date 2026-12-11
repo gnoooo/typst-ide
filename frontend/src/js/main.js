@@ -10,7 +10,7 @@ import * as monaco from 'monaco-editor';
 window.monaco = monaco;
 
 import { createEditor, setEditorTheme, editorZoomIn, editorZoomOut, editorZoomReset, getCurrentFontFamily, setEditorFontFamily, getEditor, insertImageAtCursor } from "./editor.js";
-import { initPreview, zoomPreviewIn, zoomPreviewOut, setPreviewZoom, getPreviewZoom, fitPreviewToWidth, forceCompile } from "./preview.js";
+import { initPreview, zoomPreviewIn, zoomPreviewOut, setPreviewZoom, getPreviewZoom, forceCompile } from "./preview.js";
 import { initWebviewZoom, webviewZoomIn, webviewZoomOut, webviewZoomReset } from "./webview-zoom.js";
 import {
   initToolbar,
@@ -471,10 +471,6 @@ async function main() {
   });
   bindMenuAction("zoom-preview-out-btn", () => {
     zoomPreviewOut();
-    updateZoomPreview();
-  });
-  bindMenuAction("zoom-preview-reset-btn", () => {
-    fitPreviewToWidth(preview, frame);
     updateZoomPreview();
   });
 

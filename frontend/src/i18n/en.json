@@ -119,9 +119,6 @@
   "toolbar.preview_zoom_in": "Zoom in preview",
   "toolbar.external_preview": "Preview in a separate window",
 
-  "preview.title": "Preview",
-  "preview.zoom_in": "Zoom in preview",
-  "preview.zoom_out": "Zoom out preview",
   "preview.embed": "Re-embed into the main window",
   "preview.window_error": "Could not open the preview window, the preview stays in the main window.",
 
@@ -173,8 +170,6 @@
   "modal.choose_folder": "Choose a folder",
   "modal.move": "Move",
   "modal.replace": "Replace",
-  "modal.select_path": "Please choose the project path",
-  "modal.no_path_selected": "No path selected",
 
   "notepad.title": "Notepad",
   "notepad.add_note": "Add a note",

@@ -813,7 +813,6 @@ dependencies = [
  "chrono",
  "pdf-extract",
  "rayon",
- "regex",
  "rusqlite",
  "serde",
  "serde_json",

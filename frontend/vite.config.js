@@ -1,5 +1,4 @@
 import { defineConfig } from 'vite'
-import monacoEditorPlugin from 'vite-plugin-monaco-editor'
 import path from 'path'
 
 export default defineConfig({
@@ -9,13 +8,6 @@ export default defineConfig({
   // ensure Vite copies files from frontend/public into the final `dist` even
   // though the dev `root` is set to `src`
   publicDir: path.resolve(__dirname, 'public'),
-  plugins: [
-    // monacoEditorPlugin({
-    //   languageWorkers: ['editorWorkerService', 'json', 'typescript', 'css', 'html'],
-    //   publicPath: '',
-    //   inlineWorkers: true
-    // })
-  ],
   optimizeDeps: {
     include: ['monaco-editor']
   },

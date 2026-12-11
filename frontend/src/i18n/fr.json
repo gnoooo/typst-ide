@@ -119,9 +119,6 @@
   "toolbar.preview_zoom_in": "Agrandir l'aperçu",
   "toolbar.external_preview": "Preview dans un autre onglet",
 
-  "preview.title": "Aperçu",
-  "preview.zoom_in": "Agrandir l'aperçu",
-  "preview.zoom_out": "Réduire l'aperçu",
   "preview.embed": "Réintégrer dans la fenêtre principale",
   "preview.window_error": "Impossible d'ouvrir la fenêtre d'aperçu, l'aperçu reste dans la fenêtre principale.",
 
@@ -173,8 +170,6 @@
   "modal.choose_folder": "Choisir un dossier",
   "modal.move": "Déplacer",
   "modal.replace": "Remplacer",
-  "modal.select_path": "Veuillez choisir le chemin du projet",
-  "modal.no_path_selected": "Aucun chemin sélectionné",
 
   "notepad.title": "Bloc-notes",
   "notepad.add_note": "Ajouter une note",
