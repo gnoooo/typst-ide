@@ -1,5 +1,30 @@
 # Release Notes
 
+## Unreleased
+
+### Highlights
+
+- **Autocompletion and tooltips** : Typst's own completion engine suggests functions, parameters, fields, symbols, fonts, project files, packages and document labels, with their documentation. Hovering a name shows its documentation or value.
+- **Search in project** (`Ctrl+Shift+F`) : finds a text in every file of the project and opens the chosen match.
+- **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
+
+### Editor
+
+- **Document outline** (`Ctrl+Shift+H`, **Edit > Document outline**) : lists the headings of the file, filters them and jumps.
+- A line under the editor shows the save state and the word count of the file or of the selection.
+
+### Fixes
+
+- **Autosave** : no save happens while an external change is waiting to be resolved, unsaved text is written when the window closes, and the main file cannot be deleted from the file manager.
+- **Files** : deleting, replacing and importing files no longer follows symlinks out of the project, replaced files keep their permissions, and an interrupted template update is rolled back.
+- **Projects** : project paths and packages cannot read outside their folder, package archives are size-capped, and same-size edits in the middle of a small file are detected.
+- **History** : a history entry is kept when its notes cannot be removed.
+- **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
+
+### Notes
+
+- Symlinks pointing outside the project (a shared assets folder, for example) are no longer readable by Typst.
+
 ## v1.10.0
 
 ### Highlights
