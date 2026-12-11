@@ -25,6 +25,7 @@ import { registerShortcuts } from "./shortcuts.js";
 import { unsavedBtnUpdate, openProjectBtnUpdate, createNewProject, openProject, scheduleAutosave, notifySaveIndicator, getCurrentProject, readDraft } from "./project.js";
 import { openModal, showPrompt } from "./modal.js";
 import { showToast } from "./toast.js";
+import { initWordCount } from "./word-count.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -244,6 +245,9 @@ async function main() {
     const model = editor.getModel();
     scheduleAutosave(() => model.getValue(), getActivePath());
   });
+
+  initWordCount(editor);
+  notifySaveIndicator(false);
 
   // ## Shortcuts ##################################################
   registerShortcuts({

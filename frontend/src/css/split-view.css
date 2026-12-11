@@ -74,9 +74,30 @@ body.resizing iframe {
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    margin-bottom: 8px;
     margin-right: 8px;
     border-radius: var(--radius-lg);
+}
+
+/*  Status line under the editor: save state and word count  */
+.editor-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    height: 20px;
+    margin-right: 8px;
+    padding: 0 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    user-select: none;
+}
+
+.save-indicator {
+    min-width: 10px;
+}
+
+.save-indicator.unsaved {
+    color: var(--warning-text);
 }
 
 /*  Preview  */
