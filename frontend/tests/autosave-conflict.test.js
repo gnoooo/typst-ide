@@ -44,6 +44,20 @@ describe('autosave under an external-change conflict', () => {
         expect(invoke).not.toHaveBeenCalled();
     });
 
+    it('says why a flush is refused while the conflict is shown', async () => {
+        const mod = await load();
+        const { showToast } = await import('../src/js/toast.js');
+        showToast.mockClear();
+        mod.setSaveConflictGuard((p) => p === '/proj/main.typ');
+        mod.scheduleAutosave('typed', 'main.typ');
+        await vi.advanceTimersByTimeAsync(800);
+        expect(mod.isSaveBlockedByConflict()).toBe(true);
+        // The debounced autosave stays silent, only the refused flush warns.
+        expect(showToast).not.toHaveBeenCalled();
+        expect(await mod.flushPendingSave()).toBe(false);
+        expect(showToast).toHaveBeenCalledWith('warning', 'filesync.resolve_first');
+    });
+
     it('writes the pending content once the conflict is resolved', async () => {
         const mod = await load();
         mod.setSaveConflictGuard((p) => p === '/proj/main.typ');

@@ -65,6 +65,7 @@
   "preview.zoom_out": "Réduire l'aperçu",
   "preview.embed": "Réintégrer dans la fenêtre principale",
 
+  "filesync.resolve_first": "Résolvez d'abord la modification externe : gardez votre version ou rechargez depuis le disque.",
   "filesync.save_title": "Sauvegarder ma version (écrase les changements externes)",
   "filesync.reload_title": "Recharger depuis le disque (récupère les changements externes)",
   "filesync.save_confirm_title": "Écraser les changements externes",

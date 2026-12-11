@@ -65,6 +65,7 @@
   "preview.zoom_out": "Zoom out preview",
   "preview.embed": "Re-embed into the main window",
 
+  "filesync.resolve_first": "Resolve the external change first: keep your version or reload from disk.",
   "filesync.save_title": "Save my version (overwrites external changes)",
   "filesync.reload_title": "Reload from disk (fetch external changes)",
   "filesync.save_confirm_title": "Overwrite external changes",

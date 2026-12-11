@@ -25,6 +25,7 @@ import { hashText } from './file-hash.js';
 import {
     getCurrentProject,
     flushPendingSave,
+    isSaveBlockedByConflict,
     discardPendingSave,
     onSaved,
 } from './project.js';
@@ -283,7 +284,8 @@ export async function openFile(relPath) {
     const seq = ++_switchSeq;
 
     if (!(await flushPendingSave())) {
-        showToast('error', t('workspace.switch_save_error', { name: _activePath ?? '' }));
+        // A held-back save (external change conflict) already said why.
+        if (!isSaveBlockedByConflict()) showToast('error', t('workspace.switch_save_error', { name: _activePath ?? '' }));
         return false;
     }
 

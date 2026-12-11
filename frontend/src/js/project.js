@@ -101,6 +101,13 @@ let _lastSaveError = null;
  * @type {((path: string) => boolean)|null}
  */
 let _saveConflictGuard = null;
+/** The last save was held back by an external change conflict. */
+let _blockedByConflict = false;
+
+/** True while the pending save is held back by an external change conflict. */
+export function isSaveBlockedByConflict() {
+    return _blockedByConflict;
+}
 
 export function setSaveConflictGuard(fn) {
     _saveConflictGuard = fn;
@@ -175,7 +182,10 @@ export async function flushPendingSave() {
     // the content, so its failure is not retryable here. Report the flush as
     // incomplete rather than letting the caller switch roots under it.
     if (content == null) return false;
-    return await flushSave(content, _pendingPath);
+    const ok = await flushSave(content, _pendingPath);
+    // Every caller (file switch, rename, project switch) stops here: say why.
+    if (!ok && _blockedByConflict) showToast('warning', t('filesync.resolve_first'));
+    return ok;
 }
 
 // Best-effort save when the window is closed/reloaded: the invoke races the
@@ -230,12 +240,14 @@ async function saveNow(content, relPath, seq) {
         // External change conflict shown for this file: never overwrite it.
         // Keep the content pending until the user chooses Save or Reload.
         if (_saveConflictGuard?.(filePath)) {
+            _blockedByConflict = true;
             if (_pendingContentGetter == null) {
                 _pendingContentGetter = () => content;
                 _pendingPath = relPath;
             }
             return false;
         }
+        _blockedByConflict = false;
         const hash = await invoke('save_file', { path: filePath, content });
         if (typeof hash === 'string') {
             onSavedListeners.forEach(fn => fn({ path: filePath, hash }));
@@ -329,7 +341,7 @@ async function loadProject(info, setEditorContent) {
     // A failed scratch-draft save is silent while typing (no toast), so say
     // why the switch was refused instead of doing nothing visible.
     if (!(await flushPendingSave())) {
-        if (!currentProject) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
+        if (!currentProject && !_blockedByConflict) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
         return false;
     }
     // Anchor the new project only now: the backend allows writes only inside
