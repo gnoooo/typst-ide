@@ -37,6 +37,13 @@ fn get_fonts() -> Arc<FontStore> {
 /// the whole app freezes indefinitely.
 const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Maximum size of a downloaded compressed package archive (50 MB).
+const MAX_COMPRESSED_ARCHIVE_SIZE: usize = 50 * 1024 * 1024;
+
+/// Maximum size of a decompressed package archive (200 MB), guarding against
+/// gzip bombs before extracting to disk.
+const MAX_DECOMPRESSED_ARCHIVE_SIZE: usize = 200 * 1024 * 1024;
+
 /// The namespace served by Typst Universe, the only one that can be downloaded.
 /// Every other namespace (notably `local`) has to be installed on disk.
 const PREVIEW_NAMESPACE: &str = "preview";
@@ -260,12 +267,24 @@ struct FileEntry {
     checked: u64,
 }
 
-/// Size of the content edges hashed into the fingerprint (first and last
-/// `SAMPLE_EDGE` bytes, 8 KB read at cache-check time, still negligible).
-/// shortcut: content between the two edge samples is not hashed, a rewrite
-/// entirely in the middle of a larger file keeps its fingerprint, upgrade to
-/// a full content hash if that case ever matters
+/// Files up to this size (64 KB, every realistic `.typ` source and small
+/// assets) are hashed in full, so a same-length edit in the middle with an
+/// unchanged mtime is still caught. Larger files (images, fonts, data) hash
+/// only their edges: re-reading them whole on every compilation would cost
+/// far more than the case it guards against.
+const FULL_HASH_MAX_SIZE: usize = 64 * 1024;
+
+/// Size of the content edges hashed into the fingerprint of larger files
+/// (first and last `SAMPLE_EDGE` bytes, 8 KB read at cache-check time).
+/// A rewrite entirely in the middle of such a file keeps its fingerprint.
 const SAMPLE_EDGE: usize = 4096;
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
 
 fn hash_sample(head: &[u8], tail: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -275,16 +294,23 @@ fn hash_sample(head: &[u8], tail: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Edge sample hash from full content (cache fill, bytes already read).
+/// Content hash from full bytes (cache fill, bytes already read).
 fn sample_from_bytes(bytes: &[u8]) -> u64 {
     let len = bytes.len();
+    if len <= FULL_HASH_MAX_SIZE {
+        return hash_bytes(bytes);
+    }
     let head = &bytes[..len.min(SAMPLE_EDGE)];
     let tail = &bytes[len.saturating_sub(len.min(SAMPLE_EDGE))..];
     hash_sample(head, tail)
 }
 
-/// Edge sample hash from the file itself (cache hit verification).
+/// Content hash from the file itself (cache hit verification).
 fn sample_from_file(path: &Path, len: u64) -> std::io::Result<u64> {
+    if len <= FULL_HASH_MAX_SIZE as u64 {
+        let bytes = std::fs::read(path)?;
+        return Ok(hash_bytes(&bytes));
+    }
     let edge = len.min(SAMPLE_EDGE as u64) as usize;
     let mut file = std::fs::File::open(path)?;
     let mut head = vec![0u8; edge];
@@ -372,19 +398,33 @@ impl TypstWrapperWorld {
     /// `files` lock (holding it across network I/O would freeze preview, PDF
     /// export and click-to-jump, which all wait on that lock).
     fn resolve_path(&self, id: FileId) -> FileResult<PathBuf> {
-        match id.root() {
+        let (root, path) = match id.root() {
             typst::syntax::VirtualRoot::Package(package) => {
                 // Fetching file from package (may download it on first use).
                 let package_dir = self.download_package(package)?;
-                id.vpath()
+                let path = id
+                    .vpath()
                     .realize(&package_dir)
-                    .map_err(|_| FileError::AccessDenied)
+                    .map_err(|_| FileError::AccessDenied)?;
+                (package_dir, path)
             }
-            typst::syntax::VirtualRoot::Project => id
-                .vpath()
-                .realize(&self.root)
-                .map_err(|_| FileError::AccessDenied),
+            typst::syntax::VirtualRoot::Project => {
+                let path = id
+                    .vpath()
+                    .realize(&self.root)
+                    .map_err(|_| FileError::AccessDenied)?;
+                (self.root.clone(), path)
+            }
+        };
+        // Reject symlinks escaping the project root or package directory.
+        if let Ok(canon_path) = path.canonicalize() {
+            let canon_root = root.canonicalize().map_err(|_| FileError::AccessDenied)?;
+            if !canon_path.starts_with(&canon_root) {
+                return Err(FileError::AccessDenied);
+            }
+            return Ok(canon_path);
         }
+        Ok(path)
     }
 
     /// Runs `f` on the up-to-date cache entry of `id`, reading the file from
@@ -532,14 +572,11 @@ impl TypstWrapperWorld {
         })
         .map_err(|error| PackageError::NetworkFailed(Some(error)))?;
 
-        let compressed_archive = response
-            .into_body()
-            .read_to_vec()
-            .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
-
-        let raw_archive = zune_inflate::DeflateDecoder::new(&compressed_archive)
-            .decode_gzip()
-            .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
+        let raw_archive = decode_package_archive(
+            response.into_body().into_reader(),
+            MAX_COMPRESSED_ARCHIVE_SIZE,
+            MAX_DECOMPRESSED_ARCHIVE_SIZE,
+        )?;
 
         self.install_archive(package, &raw_archive)
     }
@@ -677,6 +714,36 @@ fn retry<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     } else {
         f()
     }
+}
+
+/// Reads a compressed package archive with a bounded byte limit and decompresses
+/// it with an explicit output limit so a malformed or hostile response cannot
+/// exhaust memory.
+fn decode_package_archive(
+    reader: impl Read,
+    max_compressed: usize,
+    max_decompressed: usize,
+) -> PackageResult<Vec<u8>> {
+    let mut compressed = Vec::new();
+    reader
+        .take(max_compressed as u64 + 1)
+        .read_to_end(&mut compressed)
+        .map_err(|error| PackageError::NetworkFailed(Some(eco_format!("{error}"))))?;
+    if compressed.len() > max_compressed {
+        return Err(PackageError::MalformedArchive(Some(eco_format!(
+            "compressed package archive exceeds {max_compressed} bytes"
+        ))));
+    }
+    let options = zune_inflate::DeflateOptions::default().set_limit(max_decompressed);
+    let decompressed = zune_inflate::DeflateDecoder::new_with_options(&compressed, options)
+        .decode_gzip()
+        .map_err(|error| PackageError::MalformedArchive(Some(eco_format!("{error}"))))?;
+    if decompressed.len() > max_decompressed {
+        return Err(PackageError::MalformedArchive(Some(eco_format!(
+            "decompressed package archive exceeds {max_decompressed} bytes"
+        ))));
+    }
+    Ok(decompressed)
 }
 
 fn http_successful(status: u16) -> bool {
@@ -1254,6 +1321,178 @@ mod tests {
         assert_eq!(
             sample_from_file(&path, len).unwrap(),
             sample_from_bytes(&content)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_outside_project_or_package_root_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempdir().unwrap();
+        let secret = outer.path().join("secret.txt");
+        std::fs::write(&secret, b"top-secret").unwrap();
+
+        let project = outer.path().join("project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        std::fs::write(project.join("normal.txt"), b"ok").unwrap();
+        std::fs::write(project.join("sub").join("nested.txt"), b"nested").unwrap();
+        symlink(&secret, project.join("escape_file.txt")).unwrap();
+        symlink(outer.path(), project.join("escape_dir")).unwrap();
+        symlink(
+            project.join("sub").join("nested.txt"),
+            project.join("in_root_link.txt"),
+        )
+        .unwrap();
+
+        // Reach the project root itself through a symlink.
+        let project_link = outer.path().join("project_link");
+        symlink(&project, &project_link).unwrap();
+
+        let (world, _cache, data) = package_world(&project_link);
+
+        // Normal file, file in subdirectory, and in-project symlink all work,
+        // even when the project root is reached via a symlink.
+        assert_eq!(
+            &world.file(project_file_id("normal.txt")).unwrap()[..],
+            b"ok"
+        );
+        assert_eq!(
+            &world.file(project_file_id("sub/nested.txt")).unwrap()[..],
+            b"nested"
+        );
+        assert_eq!(
+            &world.file(project_file_id("in_root_link.txt")).unwrap()[..],
+            b"nested"
+        );
+
+        // Missing file still reports NotFound rather than AccessDenied.
+        assert!(matches!(
+            world.file(project_file_id("does_not_exist.txt")),
+            Err(FileError::NotFound(_))
+        ));
+
+        // Symlinks escaping the project root are denied.
+        assert_eq!(
+            world.file(project_file_id("escape_file.txt")),
+            Err(FileError::AccessDenied)
+        );
+        assert_eq!(
+            world.file(project_file_id("escape_dir/secret.txt")),
+            Err(FileError::AccessDenied)
+        );
+
+        // Same containment for package directories.
+        let spec: PackageSpec = "@local/pkg:1.0.0".parse().unwrap();
+        let pkg_dir = data.join("local").join("pkg").join("1.0.0");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("typst.toml"), b"[package]\nname = \"pkg\"\n").unwrap();
+        std::fs::write(pkg_dir.join("lib.typ"), b"#let x = 1").unwrap();
+        symlink(&secret, pkg_dir.join("leak.txt")).unwrap();
+
+        let pkg_file = |rel: &str| {
+            RootedPath::new(
+                VirtualRoot::Package(spec.clone()),
+                VirtualPath::new(rel).unwrap(),
+            )
+            .intern()
+        };
+        assert_eq!(&world.file(pkg_file("lib.typ")).unwrap()[..], b"#let x = 1");
+        assert_eq!(
+            world.file(pkg_file("leak.txt")),
+            Err(FileError::AccessDenied)
+        );
+    }
+
+    #[test]
+    fn decode_package_archive_enforces_compressed_and_decompressed_caps() {
+        let valid_tar = test_archive("1.0.0");
+        // Wrap valid_tar in a minimal RFC 1952 stored-deflate gzip stream.
+        let gzip_store = |payload: &[u8]| -> Vec<u8> {
+            assert!(payload.len() <= u16::MAX as usize);
+            let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0xff];
+            out.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+            let len = payload.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(payload);
+            // CRC32 + ISIZE
+            let mut crc: u32 = 0xffff_ffff;
+            for &b in payload {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out
+        };
+
+        let gz = gzip_store(&valid_tar);
+        let decoded = decode_package_archive(
+            std::io::Cursor::new(&gz),
+            MAX_COMPRESSED_ARCHIVE_SIZE,
+            MAX_DECOMPRESSED_ARCHIVE_SIZE,
+        )
+        .unwrap();
+        assert_eq!(decoded, valid_tar);
+
+        // Compressed cap exceeded.
+        let err = decode_package_archive(std::io::Cursor::new(&gz), gz.len() - 1, 1024 * 1024)
+            .unwrap_err();
+        assert!(
+            matches!(err, PackageError::MalformedArchive(_)),
+            "got {err:?}"
+        );
+
+        // Decompressed cap exceeded (gzip bomb).
+        let err = decode_package_archive(
+            std::io::Cursor::new(&gz),
+            MAX_COMPRESSED_ARCHIVE_SIZE,
+            valid_tar.len() - 1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, PackageError::MalformedArchive(_)),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn same_length_middle_edit_with_unchanged_mtime_is_re_read() {
+        let dir = tempdir().unwrap();
+        let (mut world, path) = test_world(dir.path());
+        // 32 KB file: well above 2 * SAMPLE_EDGE (8 KB), so the middle is
+        // outside the 4 KB head/tail edges.
+        let mut content = vec![b'a'; 32 * 1024];
+        std::fs::write(&path, &content).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let id = project_file_id("img.png");
+
+        let first = world.file(id).unwrap();
+        assert_eq!(first[16 * 1024], b'a');
+
+        // Edit in the middle while keeping the exact same length and mtime.
+        content[16 * 1024] = b'Z';
+        std::fs::write(&path, &content).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+
+        world.begin_compile();
+        let second = world.file(id).unwrap();
+        assert_eq!(
+            second[16 * 1024],
+            b'Z',
+            "same-length middle edit with unchanged mtime must not be served stale"
         );
     }
 }
