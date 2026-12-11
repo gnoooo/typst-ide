@@ -31,7 +31,8 @@ jobs:
       fail-fast: false
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      # Épinglé par digest (gnome-51 au 2026-12-11) : un tag mutable dans un conteneur --privileged est un vecteur de compromission.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:c9ef2bd7f2458a5c9066ad991017f3b7545f8ba6cffdac262f0785f952ff682f
       options: --privileged
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
