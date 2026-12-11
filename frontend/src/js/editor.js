@@ -144,17 +144,11 @@ export function editorZoomReset() {
     _applySize();
 }
 
-export function getCurrentZoomPct() {
-    return Math.round((_currentSize / DEFAULT_FONT_SIZE) * 100);
-}
-
 // ## Internal ######################################################
 
 function _applySize() {
     _editor?.updateOptions({ fontSize: _currentSize });
     localStorage.setItem('editor-font-size', String(_currentSize));
-    const el = document.getElementById('status-zoom');
-    if (el) el.textContent = `${getCurrentZoomPct()}%`;
 }
 
 // ## Typst language registration ####################################

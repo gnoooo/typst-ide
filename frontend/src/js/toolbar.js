@@ -24,15 +24,17 @@ function initDropdowns() {
     items.forEach(item => {
         const trigger = item.querySelector('.menu-trigger');
         if (!trigger) return;
+        trigger.setAttribute('aria-haspopup', 'true');
+        trigger.setAttribute('aria-expanded', 'false');
 
         trigger.addEventListener('click', (e) => {
             e.stopPropagation();
             const isOpen = item.classList.contains('open');
             closeAll();
-          if (!isOpen) {
-            item.classList.add('open');
-            if (item.id === "structures-menu") setBtnIcon(true);
-          };
+            if (!isOpen) {
+                openMenu(item);
+                if (item.id === "structures-menu") setBtnIcon(true);
+            }
         });
 
         // If the mouse moves to another menu item while one is open, switch immediately
@@ -40,7 +42,7 @@ function initDropdowns() {
             const anyOpen = [...items].some(i => i.classList.contains('open'));
             if (anyOpen && !item.classList.contains('open')) {
                 closeAll();
-                item.classList.add('open');
+                openMenu(item);
             }
         });
     });
@@ -50,11 +52,17 @@ function initDropdowns() {
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll(); });
 }
 
+function openMenu(item) {
+    item.classList.add('open');
+    item.querySelector('.menu-trigger')?.setAttribute('aria-expanded', 'true');
+}
+
 function closeAll() {
-  document.querySelectorAll('.menu-item.open').forEach(i => {
-    i.classList.remove('open')
-      if (i.id === "structures-menu") setBtnIcon(false);
-  });
+    document.querySelectorAll('.menu-item.open').forEach(i => {
+        i.classList.remove('open');
+        i.querySelector('.menu-trigger')?.setAttribute('aria-expanded', 'false');
+        if (i.id === "structures-menu") setBtnIcon(false);
+    });
 }
 
 /** Close all dropdowns and optionally re-focus the editor */
@@ -191,4 +199,19 @@ function initResizeHandle() {
 
     document.addEventListener('mouseup', stopDrag);
     window.addEventListener('blur', stopDrag);
+
+    // Keyboard: the arrow keys move the split by 2% (role="separator").
+    handle.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const totalW = container.getBoundingClientRect().width;
+        if (totalW <= 0) return;
+        const current = (editorPane.getBoundingClientRect().width / totalW) * 100;
+        const minPct = Math.min(50, (200 / totalW) * 100);
+        const step = e.key === 'ArrowLeft' ? -2 : 2;
+        const pct = Math.min(Math.max(current + step, minPct), 100 - minPct);
+        editorPane.style.flex  = `0 0 ${pct}%`;
+        previewPane.style.flex = `0 0 ${100 - pct}%`;
+        handle.setAttribute('aria-valuenow', String(Math.round(pct)));
+    });
 }

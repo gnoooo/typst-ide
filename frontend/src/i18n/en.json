@@ -1,6 +1,5 @@
 {
-  "app.name": "Typst IDE",
-  "error.tauri_api_unavailable": "Tauri API not available.",
+  "error.startup": "Startup error: {error}",
 
   "menu.file": "File",
   "menu.new_project": "New project",
@@ -44,6 +43,9 @@
 
   "toolbar.compile": "Compile",
   "toolbar.save": "Save",
+  "toolbar.export_pdf": "Export to PDF (Ctrl+S)",
+  "layout.resize_panes": "Resize the editor and preview (arrow keys)",
+  "modal.close": "Close",
   "toolbar.unsaved": "Unsaved",
   "toolbar.saved": "Saved",
   "toolbar.new_project": "New project",
@@ -60,11 +62,12 @@
   "toolbar.external_preview": "Preview in a separate window",
 
   "preview.title": "Preview",
-  "preview.fit": "Fit to width",
   "preview.zoom_in": "Zoom in preview",
   "preview.zoom_out": "Zoom out preview",
   "preview.embed": "Re-embed into the main window",
 
+  "diagnostic.hint": "Hint: {hints}",
+  "filesync.resolve_first": "Resolve the external change first: keep your version or reload from disk.",
   "filesync.save_title": "Save my version (overwrites external changes)",
   "filesync.reload_title": "Reload from disk (fetch external changes)",
   "filesync.save_confirm_title": "Overwrite external changes",
@@ -90,7 +93,6 @@
   "shortcut.compile": "Compile",
   "shortcut.insert_comment": "Add a marker",
   "shortcut.open_comment_book": "Marker book",
-  "shortcut.toggle_console": "Toggle console",
   "shortcut.zoom_in": "Zoom in",
   "shortcut.zoom_out": "Zoom out",
   "shortcut.zoom_reset": "Normal size",
@@ -112,7 +114,6 @@
   "modal.choose_folder": "Choose a folder",
   "modal.move": "Move",
   "modal.replace": "Replace",
-  "modal.create": "Create",
   "modal.select_path": "Please choose the project path",
   "modal.no_path_selected": "No path selected",
 
@@ -202,7 +203,6 @@
   "project.open_error": "Error opening: {error}",
   "project.open_error_path": "Error opening \"{path}\": {error}",
   "project.save_error": "Save error: {error}",
-  "project.pdf_error": "Error exporting PDF: {error}",
   "project.pdf_exported": "PDF exported: {path}",
   "project.pdf_export_error": "PDF export error: {error}",
 
@@ -226,7 +226,6 @@
   "structures.insert_grid": "Insert grid",
   "structures.insert_rect": "Insert rectangle",
   "structures.insert_figure": "Image with caption",
-  "structures.not_implemented": "Not implemented",
 
   "file.title": "Project files",
   "file.search": "Search for a file…",
@@ -259,6 +258,7 @@
   "file.rename_invalid": "Name contains invalid characters.",
   "file.rename_exists": "An item named \"{name}\" already exists.",
   "file.rename_main_forbidden": "Cannot rename the main (.typ) file.",
+  "file.delete_main_forbidden": "Cannot delete the main (.typ) file.",
   "file.renamed": "Item renamed to \"{name}\".",
   "file.rename_error": "Rename error: {error}",
   "file.main_typ_hint": "Main project file",
@@ -302,7 +302,6 @@
   "bib.delete_error": "Error deleting: {error}",
   "bib.no_project": "You must open a project to manage bibliographies.",
 
-  "source.title": "Sources",
   "source.add_title": "Add a source",
   "source.select_type_title": "Choose source type",
   "source.select_type_label": "Source type (CSL standard)",
@@ -324,7 +323,6 @@
   "source.delete_value_error": "Error deleting field: {error}",
 
   "template.menu": "Manage templates",
-  "template.menu_short": "Templates",
   "template.title": "Templates",
   "template.search_placeholder": "Search for a template",
   "template.no_results": "No results.",

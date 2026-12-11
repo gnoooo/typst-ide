@@ -70,10 +70,6 @@ export async function readDraft() {
 //     localStorage.setItem('project-history', JSON.stringify(projectHistory));
 // }
 
-// export function getProjectHistory() {
-//     return projectHistory;
-// }
-
 // ## Save ##########################################################
 
 let saveTimer = null;
@@ -94,6 +90,44 @@ let _inFlightSave = null;
 let _lastSaveError = null;
 
 /**
+ * Set by file-sync.js: `(absolutePath) => boolean`, true while an external
+ * change conflict is shown for that file. The autosave then keeps the content
+ * pending instead of overwriting the external edits. Passed as a callback
+ * because file-sync already imports this module (no import cycle).
+ * @type {((path: string) => boolean)|null}
+ */
+let _saveConflictGuard = null;
+/** Set while the editor content is replaced by what is already on disk. */
+let _autosaveSuppressed = false;
+
+/**
+ * Runs `fn` (which replaces the editor content with the disk content, e.g.
+ * "Reload from disk") without scheduling an autosave: the change listener
+ * fires synchronously inside `setValue`, and rewriting identical content
+ * would only mark the file unsaved for 800 ms.
+ */
+export function withoutAutosave(fn) {
+    _autosaveSuppressed = true;
+    try {
+        return fn();
+    } finally {
+        _autosaveSuppressed = false;
+    }
+}
+
+/** The last save was held back by an external change conflict. */
+let _blockedByConflict = false;
+
+/** True while the pending save is held back by an external change conflict. */
+export function isSaveBlockedByConflict() {
+    return _blockedByConflict;
+}
+
+export function setSaveConflictGuard(fn) {
+    _saveConflictGuard = fn;
+}
+
+/**
  * Schedule an autosave (debounced, 800 ms).
  * Accepts a getter function instead of the content string so that
  * editor.getValue() is deferred to when the debounce actually fires.
@@ -108,6 +142,7 @@ let _lastSaveError = null;
  * @param {string|null} [relPath] - Project-relative file (null: main file)
  */
 export function scheduleAutosave(contentOrGetter, relPath = null) {
+    if (_autosaveSuppressed) return;
     if (pendingSave && _pendingPath !== relPath) {
         clearTimeout(saveTimer);
         const previous = _pendingContentGetter?.();
@@ -162,12 +197,31 @@ export async function flushPendingSave() {
     // the content, so its failure is not retryable here. Report the flush as
     // incomplete rather than letting the caller switch roots under it.
     if (content == null) return false;
-    return await flushSave(content, _pendingPath);
+    const ok = await flushSave(content, _pendingPath);
+    // Every caller (file switch, rename, project switch) stops here: say why.
+    if (!ok && _blockedByConflict) showToast('warning', t('filesync.resolve_first'));
+    return ok;
 }
 
 // Best-effort save when the window is closed/reloaded: the invoke races the
 // webview teardown and may not complete, but it's free to try.
 window.addEventListener('pagehide', () => { flushPendingSave(); });
+
+// Main window: hold the close request until the pending save reaches the disk
+// (pagehide alone cannot await it). A failing flush must not trap the user.
+const _win = window.__TAURI__?.window?.getCurrentWindow?.();
+if (_win?.label === 'main') {
+    _win.onCloseRequested(async (e) => {
+        e.preventDefault();
+        try {
+            if (!(await flushPendingSave())) console.warn('Pending save failed on close; closing anyway.');
+        } catch (err) {
+            console.error('Flush on close failed:', err);
+        } finally {
+            await _win.destroy();
+        }
+    });
+}
 
 /**
  * Path of the persistent scratch draft, written by the autosave while no project is open (restored by readDraft at startup).
@@ -198,6 +252,17 @@ async function saveNow(content, relPath, seq) {
     try {
         // Without a project the scratch content goes to {app-data}/draft.typ instead.
         const filePath = proj ? `${proj.path}/${relPath ?? proj.typFile}` : await draftFilePath();
+        // External change conflict shown for this file: never overwrite it.
+        // Keep the content pending until the user chooses Save or Reload.
+        if (_saveConflictGuard?.(filePath)) {
+            _blockedByConflict = true;
+            if (_pendingContentGetter == null) {
+                _pendingContentGetter = () => content;
+                _pendingPath = relPath;
+            }
+            return false;
+        }
+        _blockedByConflict = false;
         const hash = await invoke('save_file', { path: filePath, content });
         if (typeof hash === 'string') {
             onSavedListeners.forEach(fn => fn({ path: filePath, hash }));
@@ -291,7 +356,7 @@ async function loadProject(info, setEditorContent) {
     // A failed scratch-draft save is silent while typing (no toast), so say
     // why the switch was refused instead of doing nothing visible.
     if (!(await flushPendingSave())) {
-        if (!currentProject) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
+        if (!currentProject && !_blockedByConflict) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
         return false;
     }
     // Anchor the new project only now: the backend allows writes only inside
@@ -320,11 +385,6 @@ async function loadProject(info, setEditorContent) {
     sessionStorage.removeItem("pdf-export-path");
     // addToHistory(currentProject);
 
-    // Update UI
-    const nameEl = document.getElementById('project-name');
-    if (nameEl) nameEl.textContent = info.name;
-    const pathEl = document.getElementById('status-project-path');
-    if (pathEl) pathEl.textContent = `${info.path}/${info.typ_file}`;
     notifySaveIndicator(false);
 
     setEditorContent(info.content);

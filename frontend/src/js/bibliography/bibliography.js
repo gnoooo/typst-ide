@@ -6,7 +6,7 @@ import { t } from '../../i18n/index.js';
 import { openModal, showConfirm, closeTopModal } from "../modal.js";
 import { showToast } from '../toast.js';
 import { getCurrentProject } from "../project.js";
-import { openSources, addNewSource } from "./sources.js";
+import { openSources } from "./sources.js";
 import { wireSearchInput } from "../utils/search.js";
 
 let _bibEntries = [];

@@ -30,10 +30,6 @@ export function addExpanded(relPath) {
   if (relPath) _expandedFolders.add(relPath);
 }
 
-export function removeExpanded(relPath) {
-  _expandedFolders.delete(relPath);
-}
-
 export function toggleExpanded(relPath) {
   const open = !_expandedFolders.has(relPath);
   if (open) _expandedFolders.add(relPath);

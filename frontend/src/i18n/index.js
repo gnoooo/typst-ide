@@ -9,7 +9,9 @@ export function t(key, params = {}) {
   if (val === undefined) val = key
   if (params && Object.keys(params).length > 0) {
     Object.entries(params).forEach(([k, v]) => {
-      val = val.replaceAll(`{${k}}`, v)
+      // split/join, not replaceAll: a string replacement would interpret
+      // `$&`, `$'`... inside the value (paths and error messages may hold `$`).
+      val = val.split(`{${k}}`).join(String(v))
     })
   }
   return val
@@ -61,7 +63,12 @@ function applyI18nToEl(el) {
   const titleKey = el.getAttribute('data-i18n-title')
   if (titleKey) {
     const translated = t(titleKey)
-    if (translated !== titleKey) el.title = translated
+    if (translated !== titleKey) {
+      el.title = translated
+      // Icon-only buttons: the icon ligature text ("terminal", "save") would
+      // otherwise be read as their name.
+      el.setAttribute('aria-label', translated)
+    }
   }
 }
 

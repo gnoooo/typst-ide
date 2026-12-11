@@ -14,7 +14,7 @@
  */
 
 import * as monaco from 'monaco-editor';
-import { ALPHA, buildKeytagCss, buildHoverMessage, hexToRgba } from './styles.js';
+import { buildKeytagCss, buildHoverMessage, hexToRgba } from './styles.js';
 
 const STYLE_ID = "comments-keytags-styles";
 

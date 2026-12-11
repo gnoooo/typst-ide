@@ -34,7 +34,7 @@
 const { invoke } = window.__TAURI__.core;
 
 import { t, getLang } from '../i18n/index.js'
-import { openModal, showPrompt, showConfirm, closeTopModal } from './modal.js';
+import { openModal, showConfirm, closeTopModal } from './modal.js';
 import { getCurrentFontFamily, getEditor } from './editor.js';
 import { getCurrentProject } from './project.js';
 import { wireSearchInput } from './utils/search.js';

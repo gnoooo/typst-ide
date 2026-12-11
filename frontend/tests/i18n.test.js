@@ -46,6 +46,13 @@ describe('i18n', () => {
         );
     });
 
+    it('inserts values containing $ patterns literally', () => {
+        setLang('en');
+        expect(t('filesync.save_error', { error: "$&-$'-$`" })).toBe(
+            en['filesync.save_error'].split('{error}').join("$&-$'-$`"),
+        );
+    });
+
     it('fr and en have exactly the same keys', () => {
         const frKeys = Object.keys(fr).sort();
         const enKeys = Object.keys(en).sort();

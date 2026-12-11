@@ -17,7 +17,7 @@ export function attachRowContextMenu(row, node, container, li) {
   });
 }
 
-function buildContextItems(node, container, li, row) {
+export function buildContextItems(node, container, li, row) {
   const items = [];
   const isMain = isMainSourceFile(node.relative_path);
 
@@ -62,8 +62,10 @@ function buildContextItems(node, container, li, row) {
   }
 
   items.push({ label: t('file.reveal'), icon: "folder_open", action: () => handleReveal(node.relative_path) });
-  items.push({ kind: "sep" });
-  items.push({ label: t('modal.delete'), icon: "delete", danger: true, action: () => handleDelete(node.relative_path, li, row, container) });
+  if (!isMain) {
+    items.push({ kind: "sep" });
+    items.push({ label: t('modal.delete'), icon: "delete", danger: true, action: () => handleDelete(node.relative_path, li, row, container) });
+  }
 
   return items;
 }

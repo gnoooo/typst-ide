@@ -9,7 +9,7 @@ import * as monaco from 'monaco-editor';
 window.monaco = monaco;
 
 import { createEditor, setEditorTheme, editorZoomIn, editorZoomOut, editorZoomReset, getCurrentFontFamily, setEditorFontFamily, getEditor, insertImageAtCursor } from "./editor.js";
-import { initPreview, zoomPreviewIn, zoomPreviewOut, zoomPreviewReset, setPreviewZoom, getPreviewZoom, scrollToJumpPos, fitPreviewToWidth, forceCompile } from "./preview.js";
+import { initPreview, zoomPreviewIn, zoomPreviewOut, setPreviewZoom, getPreviewZoom, fitPreviewToWidth, forceCompile } from "./preview.js";
 import { initWebviewZoom, webviewZoomIn, webviewZoomOut, webviewZoomReset } from "./webview-zoom.js";
 import {
   initToolbar,
@@ -61,12 +61,6 @@ async function main() {
   document.querySelectorAll('[data-lang]').forEach(btn => {
     btn.addEventListener('click', () => { setLang(btn.dataset.lang); populateStructureDropdown(); })
   })
-
-  if (!window.__TAURI__) {
-    document.body.innerHTML =
-      `<p style="color:red;padding:1rem">${t('error.tauri_api_unavailable')}</p>`;
-    return;
-  }
 
   // ## Bootstrap UI #############################################
   initToolbar();
@@ -698,7 +692,11 @@ async function savePdf(editor, forcePrompt = false) {
   }
 }
 
-main();
+main().catch((err) => {
+  // A failed startup step must say so instead of leaving a blank window.
+  console.error('Startup failed:', err);
+  showToast('error', t('error.startup', { error: err?.message ?? String(err) }));
+});
 
 // ## Debug helpers (dev only) ####################################
 // window.__debug = { getCurrentProject };

@@ -1009,7 +1009,6 @@ function formatDiagnostic(d) {
 
 export function zoomPreviewIn(frameEl, previewEl)    { setPreviewZoom(previewZoom + 10, frameEl, previewEl); }
 export function zoomPreviewOut(frameEl, previewEl)   { setPreviewZoom(previewZoom - 10, frameEl, previewEl); }
-export function zoomPreviewReset(frameEl, previewEl) { setPreviewZoom(100, frameEl, previewEl); }
 export function getPreviewZoom() { return previewZoom; }
 
 /**

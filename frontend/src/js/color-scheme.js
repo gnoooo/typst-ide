@@ -305,13 +305,6 @@ export async function loadActiveTheme({ createDefault = false } = {}) {
     return scheme;
 }
 
-/** Reload the active theme file and apply it. */
-export async function reloadColorScheme() {
-    const scheme = await loadActiveTheme({ createDefault: false });
-    if (!scheme) showToast('error', t('theme.invalid_scheme'));
-    return scheme;
-}
-
 /** List and parse every theme file. Invalid files are returned with `valid: false`. */
 export async function listThemes() {
     const invoke = window.__TAURI__?.core?.invoke;

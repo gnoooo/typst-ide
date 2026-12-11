@@ -100,3 +100,36 @@ describe('modal.js Escape / stack behaviour', () => {
     expect(overlays().length).toBe(0);
   });
 });
+
+describe('modal.js focus management', () => {
+  it('moves focus into the dialog and restores it on close', async () => {
+    setupDom();
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const { openModal } = await importModal();
+    const body = document.createElement('div');
+    const input = document.createElement('input');
+    body.appendChild(input);
+    const { close } = openModal({ title: 'focus', body, buttons: [{ label: 'OK' }] });
+
+    expect(document.activeElement).toBe(input);
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(document.getElementById(dialog.getAttribute('aria-labelledby')).textContent).toBe('focus');
+    expect(document.querySelector('.ide-modal-close-btn').getAttribute('aria-label')).toBeTruthy();
+
+    close();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('keeps Tab inside the dialog', async () => {
+    setupDom();
+    const { openModal } = await importModal();
+    openModal({ title: 'trap', buttons: [{ label: 'A' }, { label: 'B' }] });
+    const buttons = [...document.querySelectorAll('.ide-modal button')];
+    const last = buttons[buttons.length - 1];
+    last.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(document.activeElement).toBe(buttons[0]);
+  });
+});

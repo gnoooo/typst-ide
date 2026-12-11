@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isToggleConsoleShortcut } from '../src/js/shortcut-keys.js';
+import { isToggleConsoleShortcut, isPlainTextField } from '../src/js/shortcut-keys.js';
 
 function keyEvent(overrides = {}) {
     return {
@@ -35,5 +35,25 @@ describe('isToggleConsoleShortcut', () => {
         expect(isToggleConsoleShortcut(keyEvent({ ctrlKey: true, code: 'KeyR', key: 'r' }))).toBe(false);
         expect(isToggleConsoleShortcut(keyEvent({ code: 'KeyE', key: 'e' }))).toBe(false);
         expect(isToggleConsoleShortcut(null)).toBe(false);
+    });
+});
+
+describe('isPlainTextField', () => {
+    const el = (tagName, { inMonaco = false, editable = false } = {}) => ({
+        tagName,
+        isContentEditable: editable,
+        closest: (sel) => (sel === '.monaco-editor' && inMonaco ? {} : null),
+    });
+
+    it('is true for inputs, textareas and contenteditable outside the editor', () => {
+        expect(isPlainTextField(el('INPUT'))).toBe(true);
+        expect(isPlainTextField(el('TEXTAREA'))).toBe(true);
+        expect(isPlainTextField(el('DIV', { editable: true }))).toBe(true);
+    });
+
+    it('is false for the Monaco editor input and for other elements', () => {
+        expect(isPlainTextField(el('TEXTAREA', { inMonaco: true }))).toBe(false);
+        expect(isPlainTextField(el('DIV'))).toBe(false);
+        expect(isPlainTextField(null)).toBe(false);
     });
 });

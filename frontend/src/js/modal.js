@@ -70,16 +70,21 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
     modal.style.height = height;
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
+    // Focus goes back where it was once the dialog closes.
+    const previousFocus = document.activeElement;
 
     // Header (title is auto-escaped via textContent, no innerHTML).
     const header = document.createElement('div');
     header.className = 'ide-modal-header';
     const titleEl = document.createElement('h2');
+    titleEl.id = `ide-modal-title-${++_titleSeq}`;
     titleEl.textContent = String(title ?? '');
+    modal.setAttribute('aria-labelledby', titleEl.id);
     header.appendChild(titleEl);
     if (closable) {
         const closeBtn = document.createElement('button');
         closeBtn.className = 'ide-modal-close-btn';
+        closeBtn.setAttribute('aria-label', t('modal.close'));
         closeBtn.textContent = '\u00D7';
         closeBtn.addEventListener('click', () => close());
         header.appendChild(closeBtn);
@@ -127,6 +132,9 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
 
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
+    // Keyboard users land inside the dialog, not on the page behind it.
+    // Dialogs that focus a specific field (prompts) do so right after.
+    (firstFocusable(bodyEl) ?? firstFocusable(modal))?.focus?.();
 
     function close() {
         if (closed) return;
@@ -138,6 +146,10 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
         setTimeout(() => overlay.remove(), 200);
         onClose?.();
         document.removeEventListener('keydown', onKeyDown);
+        document.removeEventListener('keydown', onTabKey);
+        if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+            previousFocus.focus();
+        }
     }
 
     function closeAll() {
@@ -158,6 +170,23 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
         document.addEventListener('keydown', onKeyDown);
     }
 
+    // Tab stays inside the top-most dialog.
+    document.addEventListener('keydown', onTabKey);
+    function onTabKey(e) {
+        if (e.key !== 'Tab' || _openStack[_openStack.length - 1] !== self) return;
+        const items = focusables(modal);
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+            e.preventDefault();
+            first.focus();
+        }
+    }
+
     // Escape closes only the top-most modal, not the whole stack.
     function onKeyDown(e) {
         if (e.key === 'Escape' && _openStack[_openStack.length - 1] === self) close();
@@ -167,6 +196,18 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
 }
 
 // ## Helpers #################################################################
+
+let _titleSeq = 0;
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusables(root) {
+    return [...root.querySelectorAll(FOCUSABLE)];
+}
+
+function firstFocusable(root) {
+    return root.querySelector(FOCUSABLE);
+}
 
 /**
  * Show a confirmation dialog.
@@ -225,6 +266,7 @@ export function showPrompt({ title, label, placeholder, defaultValue = '', valid
         inputEl.autocomplete = 'off';
         labelEl.appendChild(inputEl);
         const errorEl = document.createElement('div');
+        errorEl.setAttribute('role', 'alert');
         errorEl.className = 'ide-modal-error';
         errorEl.id = errorId;
         bodyEl.appendChild(labelEl);
@@ -301,6 +343,7 @@ export function showSelect({ title, label, optionsdata, validate }) {
     });
     labelEl.appendChild(selectEl);
     const errorEl = document.createElement('div');
+        errorEl.setAttribute('role', 'alert');
     errorEl.className = 'ide-modal-error';
     errorEl.id = errorId;
     bodyEl.appendChild(labelEl);
