@@ -85,7 +85,7 @@
 @keyframes unsavedBlink {
     0%,
     100% {
-        background-color: transparent;
+        background-color: var(--btn-tool);
         color: var(--text-unsaved-blink);
     }
     50% {
@@ -118,7 +118,7 @@
 @keyframes openProjectBlink {
     0%,
     100% {
-        background-color: transparent;
+        background-color: var(--btn-tool);
         color: var(--text-open-project-blink);
     }
     50% {

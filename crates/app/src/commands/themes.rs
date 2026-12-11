@@ -33,6 +33,20 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
         include_str!("../../themes/tokyo-night.json"),
     ),
 ];
+/// FNV-1a hashes of the bundled theme files as earlier builds installed
+/// them. An installed file still equal to one of them was never edited, so
+/// it is replaced by the current version (edited files are kept). Add the
+/// hash of each file whose content changes.
+const PREVIOUS_BUNDLED_HASHES: &[u64] = &[
+    // first version, with a darker menu bar
+    0xfa30ed40f0197414, // catppuccin.json
+    0xc844e15c5b673c0e, // dracula.json
+    0xef62b1dea2e8639f, // gruvbox.json
+    0x7a152f62789db49b, // kanagawa.json
+    0xe80dc51b4954716a, // nord.json
+    0xd76c705117fda03d, // solarized.json
+    0x262ea9b121eb8a92, // tokyo-night.json
+];
 const README: &str = "\
 Typst IDE themes
 ================
@@ -85,19 +99,43 @@ pub(crate) fn themes_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// Copy bundled themes without replacing files edited or supplied by the user.
 fn install_bundled_themes(root: &Path) {
     for &(file, payload) in BUNDLED_THEMES {
-        let path = root.join(file);
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                eprintln!("Themes: cannot inspect {}: {error}", path.display());
-                continue;
+        install_bundled_theme(root, file, payload, PREVIOUS_BUNDLED_HASHES);
+    }
+}
+
+/// Writes `payload` as `file` when it is missing, or when it still holds a
+/// previous bundled version (its hash is in `previous`).
+fn install_bundled_theme(root: &Path, file: &str, payload: &str, previous: &[u64]) {
+    let path = root.join(file);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() > MAX_THEME_BYTES {
+                return;
+            }
+            let Ok(installed) = std::fs::read(&path) else {
+                return;
+            };
+            let hash = fnv1a(&installed);
+            if hash == fnv1a(payload.as_bytes()) || !previous.contains(&hash) {
+                return;
             }
         }
-        if let Err(error) = write_theme_at(root, file, payload) {
-            eprintln!("Themes: cannot install {}: {error}", path.display());
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            eprintln!("Themes: cannot inspect {}: {error}", path.display());
+            return;
         }
     }
+    if let Err(error) = write_theme_at(root, file, payload) {
+        eprintln!("Themes: cannot install {}: {error}", path.display());
+    }
+}
+
+/// 64-bit FNV-1a: stable across builds, unlike the std hasher.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// A theme file name must be one normal path component ending in `.json`.
@@ -326,6 +364,39 @@ mod tests {
             read_theme_at(root.path(), file).unwrap().as_deref(),
             Some("customized")
         );
+    }
+
+    #[test]
+    fn updates_bundled_themes_only_when_unedited() {
+        let root = tempdir().unwrap();
+        let old = "old bundled version";
+        let previous = [fnv1a(old.as_bytes())];
+
+        std::fs::write(root.path().join("a.json"), old).unwrap();
+        install_bundled_theme(root.path(), "a.json", VALID, &previous);
+        assert_eq!(
+            read_theme_at(root.path(), "a.json").unwrap().as_deref(),
+            Some(VALID)
+        );
+
+        std::fs::write(root.path().join("b.json"), "edited by the user").unwrap();
+        install_bundled_theme(root.path(), "b.json", VALID, &previous);
+        assert_eq!(
+            read_theme_at(root.path(), "b.json").unwrap().as_deref(),
+            Some("edited by the user")
+        );
+    }
+
+    #[test]
+    fn previous_hashes_are_not_the_current_themes() {
+        for &(file, payload) in BUNDLED_THEMES {
+            assert!(
+                !PREVIOUS_BUNDLED_HASHES.contains(&fnv1a(payload.as_bytes())),
+                "{file}: current content listed as previous"
+            );
+        }
+        // Known value: FNV-1a of "a".
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]

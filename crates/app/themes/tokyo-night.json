@@ -6,7 +6,7 @@
   "dark": {
     "--bg": "#1a1b26",
     "--bg-panel": "#16161e",
-    "--bg-navbar": "#111118",
+    "--bg-navbar": "#1a1b26",
     "--bg-input": "#24283b",
     "--bg-hover": "#292e42",
     "--bg-dropdown": "#16161e",

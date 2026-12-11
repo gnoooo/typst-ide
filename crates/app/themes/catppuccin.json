@@ -6,7 +6,7 @@
   "light": {
     "--bg": "#eff1f5",
     "--bg-panel": "#e6e9ef",
-    "--bg-navbar": "#dce0e8",
+    "--bg-navbar": "#eff1f5",
     "--bg-input": "#ffffff",
     "--bg-hover": "#ccd0da",
     "--bg-dropdown": "#e6e9ef",
@@ -56,7 +56,7 @@
   "dark": {
     "--bg": "#1e1e2e",
     "--bg-panel": "#181825",
-    "--bg-navbar": "#11111b",
+    "--bg-navbar": "#1e1e2e",
     "--bg-input": "#313244",
     "--bg-hover": "#45475a",
     "--bg-dropdown": "#181825",

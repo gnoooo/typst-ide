@@ -6,7 +6,7 @@
   "light": {
     "--bg": "#f2ecbc",
     "--bg-panel": "#e5ddb0",
-    "--bg-navbar": "#e7dba0",
+    "--bg-navbar": "#f2ecbc",
     "--bg-input": "#f9f5d7",
     "--bg-hover": "#dcd5ac",
     "--bg-dropdown": "#e5ddb0",
@@ -56,7 +56,7 @@
   "dark": {
     "--bg": "#1f1f28",
     "--bg-panel": "#16161d",
-    "--bg-navbar": "#2a2a37",
+    "--bg-navbar": "#1f1f28",
     "--bg-input": "#2a2a37",
     "--bg-hover": "#363646",
     "--bg-dropdown": "#16161d",
