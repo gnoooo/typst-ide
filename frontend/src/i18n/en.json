@@ -259,6 +259,7 @@
   "file.rename_invalid": "Name contains invalid characters.",
   "file.rename_exists": "An item named \"{name}\" already exists.",
   "file.rename_main_forbidden": "Cannot rename the main (.typ) file.",
+  "file.delete_main_forbidden": "Cannot delete the main (.typ) file.",
   "file.renamed": "Item renamed to \"{name}\".",
   "file.rename_error": "Rename error: {error}",
   "file.main_typ_hint": "Main project file",

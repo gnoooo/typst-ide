@@ -308,6 +308,11 @@ export async function handleDelete(relativePath, li, row, container) {
   const project = getCurrentProject();
   if (!project) return;
 
+  if (isMainSourceFile(relativePath)) {
+    showToast("warning", t('file.delete_main_forbidden'));
+    return;
+  }
+
   const confirmed = await showConfirm({
     title: t('file.delete_title'),
     message: t('file.delete_message', { name: relativePath }),

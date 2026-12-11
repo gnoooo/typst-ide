@@ -307,7 +307,9 @@ function renderFile(node, allFiles, depth, container, li) {
     e.stopPropagation();
     handleReveal(node.relative_path);
   }));
-  actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li, row, container)));
+  if (!isMainSourceFile(node.relative_path)) {
+    actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li, row, container)));
+  }
   actions.style.visibility = "hidden";
   actions.style.pointerEvents = "none";
 

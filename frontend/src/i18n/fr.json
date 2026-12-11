@@ -259,6 +259,7 @@
   "file.rename_invalid": "Le nom contient des caractères invalides.",
   "file.rename_exists": "Un élément nommé \"{name}\" existe déjà.",
   "file.rename_main_forbidden": "Impossible de renommer le fichier principal (.typ).",
+  "file.delete_main_forbidden": "Impossible de supprimer le fichier principal (.typ).",
   "file.renamed": "Élément renommé en \"{name}\".",
   "file.rename_error": "Erreur lors du renommage : {error}",
   "file.main_typ_hint": "Fichier principal du projet",
