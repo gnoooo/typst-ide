@@ -1120,6 +1120,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn import_file_primitive_never_overwrites_a_reserved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let dest = dir.path().join("dest");
+        std::fs::write(&source, "source").unwrap();
+        std::fs::write(&dest, "keep").unwrap();
+
+        let error = super::copy_file_no_replace(&source, &dest).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(dest).unwrap(), "keep");
+    }
+
     // -----------------------------------------------------------
     // unique_dest_path (imports must never overwrite project files)
     // -----------------------------------------------------------
@@ -1457,8 +1470,25 @@ pub fn read_image_as_base64(app: tauri::AppHandle, path: String) -> Result<Strin
 /// `symlink_metadata` does not follow the link, so a dangling symlink counts
 /// as taken: writing to it would follow the link and create/modify a file
 /// somewhere else instead of creating a new entry here.
+#[cfg(test)]
 fn path_is_taken(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
+}
+
+fn copy_file_no_replace(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    let result = (|| {
+        let mut input = std::fs::File::open(src)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.set_permissions(std::fs::metadata(src)?.permissions())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
 }
 
 /// Returns a free path in `dir` for `file_name`, adding a numeric suffix when
@@ -1469,10 +1499,21 @@ fn path_is_taken(path: &Path) -> bool {
 /// `.env` as a stem without extension, so it becomes `.env (1)` and not
 /// ` (1).env`. An existing directory with the same name is a collision too:
 /// copying a file onto a directory fails.
+#[cfg(test)]
 fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
-    let candidate = dir.join(file_name);
-    if !path_is_taken(&candidate) {
-        return candidate;
+    let mut counter = 0;
+    loop {
+        let candidate = unique_dest_candidate(dir, file_name, counter);
+        if !path_is_taken(&candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+fn unique_dest_candidate(dir: &Path, file_name: &str, counter: u64) -> PathBuf {
+    if counter == 0 {
+        return dir.join(file_name);
     }
     let path = Path::new(file_name);
     let stem = path
@@ -1483,21 +1524,26 @@ fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    let mut counter: u64 = 1;
+    dir.join(format!("{stem} ({counter}){extension}"))
+}
+
+fn copy_file_into_unique(dir: &Path, file_name: &str, src: &Path) -> std::io::Result<PathBuf> {
+    let mut counter = 0;
     loop {
-        let candidate = dir.join(format!("{stem} ({counter}){extension}"));
-        if !path_is_taken(&candidate) {
-            return candidate;
+        let candidate = unique_dest_candidate(dir, file_name, counter);
+        match copy_file_no_replace(src, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => counter += 1,
+            Err(error) => return Err(error),
         }
-        counter += 1;
     }
 }
 
 /// Opens a native file picker (multi-select), copies selected files into `dest_dir`.
 /// Returns the list of filenames that were copied.
 ///
-/// Files are never copied over an existing entry: `unique_dest_path` adds a
-/// numeric suffix instead, and the suffixed name is what gets returned (the
+/// Files are never copied over an existing entry: a numeric suffix is added
+/// instead, and the suffixed name is what gets returned (the
 /// frontend invalidates its file cache with these names).
 #[tauri::command]
 pub async fn import_file_dialog(
@@ -1522,8 +1568,7 @@ pub async fn import_file_dialog(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let dest_path = unique_dest_path(&dest_pb, &name);
-        std::fs::copy(src_path, &dest_path).map_err(|e| {
+        let dest_path = copy_file_into_unique(&dest_pb, &name, src_path).map_err(|e| {
             i18n::tf(
                 "backend.fs.copy_failed",
                 &[("name", &name), ("error", &e.to_string())],
@@ -1573,9 +1618,7 @@ pub async fn import_image_dialog(
         .to_string_lossy()
         .into_owned();
 
-    let dest_path = unique_dest_path(&images_dir, &name);
-
-    std::fs::copy(&file, &dest_path).map_err(|e| {
+    let dest_path = copy_file_into_unique(&images_dir, &name, &file).map_err(|e| {
         i18n::tf(
             "backend.fs.copy_failed",
             &[("name", &name), ("error", &e.to_string())],
@@ -1641,20 +1684,32 @@ pub async fn import_folder_dialog(
 ///
 /// Never merges into an existing folder: `copy_dir_contents` overwrites every
 /// file it finds under the same name, so an existing destination would lose
-/// the project's version. `unique_dest_path` adds a numeric suffix instead.
+/// the project's version. A numeric suffix is added instead.
 fn copy_folder_into(dest_dir: &Path, folder: &Path) -> Result<String, String> {
     let name = folder
         .file_name()
         .ok_or_else(|| i18n::t("backend.fs.invalid_folder_name"))?
         .to_string_lossy()
         .into_owned();
-    let dest = unique_dest_path(dest_dir, &name);
-    copy_dir_recursive(folder, &dest)?;
-    Ok(dest
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned())
+    let mut counter = 0;
+    loop {
+        let dest = unique_dest_candidate(dest_dir, &name, counter);
+        match std::fs::create_dir(&dest) {
+            Ok(()) => {
+                if let Err(error) = copy_dir_recursive(folder, &dest) {
+                    let _ = std::fs::remove_dir_all(&dest);
+                    return Err(error);
+                }
+                return Ok(dest
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => counter += 1,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
 }
 
 /// Canonical form of a destination that may not exist yet.
