@@ -13,6 +13,7 @@
   <a href="https://github.com/gnoooo/typst-ide/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/gnoooo/typst-ide/ci.yml?branch=main&style=flat-square&label=CI"></a>
   <a href="https://github.com/gnoooo/typst-ide/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/gnoooo/typst-ide?style=flat-square"></a>
   <a href="https://flathub.org/apps/io.github.gnoooo.typst-ide"><img alt="Flathub" src="https://img.shields.io/flathub/v/io.github.gnoooo.typst-ide?style=flat-square&label=flathub"></a>
+  <a href="https://aur.archlinux.org/packages/typst-ide"><img alt="AUR" src="https://img.shields.io/aur/version/typst-ide?style=flat-square&label=aur"></a>
   <img alt="Typst 0.15" src="https://img.shields.io/badge/typst-0.15-239dad?style=flat-square">
   <img alt="Tauri 2" src="https://img.shields.io/badge/tauri-2-24c8db?style=flat-square">
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-22c55e?style=flat-square"></a>
