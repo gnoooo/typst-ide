@@ -49,6 +49,7 @@ jobs:
         uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7 # 1.98.1
         with:
           targets: x86_64-unknown-linux-gnu
+          components: clippy, rustfmt
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -71,6 +72,18 @@ jobs:
       - name: Audit frontend dependencies
         working-directory: frontend
         run: npm audit
+
+      # The tagged commit is checked again before anything is published: the
+      # branch CI may not have run on it (a tag pushed from a local branch).
+      # The Rust tests need the built frontend (Tauri embeds frontend/dist).
+      - name: Build frontend for the tests
+        working-directory: frontend
+        run: npm run build
+
+      - name: Check, lint and test the tagged commit
+        run: |
+          ./manage.sh check
+          ./manage.sh test all
 
       - name: Install Tauri CLI
         # Pinned so releases stay reproducible (a CLI update silently changed

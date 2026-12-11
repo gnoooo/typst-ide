@@ -62,6 +62,13 @@ before="$(cd "$ROOT" && git status --short)"
 after="$(cd "$ROOT" && git status --short)"
 expect "$before" "$after" "version invalide : aucun fichier modifié"
 
+# 8b) bump sans entrée <release> pour la nouvelle version -> 71, rien d'écrit
+before="$(cd "$ROOT" && git status --short)"
+"$ROOT/manage.sh" bump 999.0.0 >/dev/null 2>&1; expect "71" "$?" "bump sans entrée metainfo -> 71"
+after="$(cd "$ROOT" && git status --short)"
+expect "$before" "$after" "bump sans entrée metainfo : aucun fichier modifié"
+"$ROOT/manage.sh" aur-bump >/dev/null 2>&1; expect "64" "$?" "aur-bump sans tag -> 64"
+
 # 9) le trap ERR est installé et normalise en 70
 if grep -q "trap .*ERR" "$ROOT/manage.sh"; then expect "0" "0" "trap ERR installé"; else expect "0" "1" "trap ERR installé"; fi
 out="$(bash -c 'set -Eeuo pipefail; die_code() { local c="$1"; shift; echo "manage: [$c] $*" >&2; exit "$c"; }; trap '"'"'die_code 70 "erreur interne (ligne $LINENO)"'"'"' ERR; false' 2>&1)"; code=$?

@@ -48,6 +48,7 @@ Then run the app with hot reload:
 | `./manage.sh info` | name, version, consistency, git state |
 | `./manage.sh clean [build\|cache\|dist\|image\|all]` | remove build output safely, `--dry-run` available |
 | `./manage.sh flatpak-sources`, `flatpak-build`, `flatpak-run`, `flatpak-bump <tag>` | Flatpak packaging |
+| `./manage.sh aur-bump <tag>` | checksum of the released source archive in the AUR `PKGBUILD` |
 | `./manage.sh notices` | regenerate `THIRD_PARTY_NOTICES.md` after a dependency change (`check` fails until then) |
 
 ## Tests
@@ -146,16 +147,19 @@ being that Windows is compiled natively with MSVC.
    `packaging/flatpak/io.github.gnoooo.typst-ide.metainfo.xml` with the user
    facing summary.
 2. `./manage.sh bump X.Y.Z` (or `major`, `minor`, `patch`): Cargo, Tauri, npm,
-   PKGBUILD and the metainfo entry (version and date). If `Cargo.lock` or
+   PKGBUILD and the metainfo entry (version and date). It refuses to run while
+   the first metainfo entry is still the previous release, so its notes are
+   never overwritten. If `Cargo.lock` or
    `frontend/package-lock.json` changed since the last release, run
    `./manage.sh flatpak-sources` too.
 3. `./manage.sh check`, then commit (`chore(release): bump version to X.Y.Z`).
 4. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z`, push the branch, then the tag.
    The pre-push hook checks the tag against the version files, and the tag
    starts the release and Flatpak workflows.
-5. Once the tag exists: update the source checksum in
-   `packaging/aur/PKGBUILD` (`sha256sum` of `archive/vX.Y.Z.tar.gz`), and pin
-   the Flatpak manifest with `./manage.sh flatpak-bump vX.Y.Z`. Commit and push.
+5. Once the tag exists: `./manage.sh aur-bump vX.Y.Z` writes the checksum of
+   the GitHub source archive in `packaging/aur/PKGBUILD`, and
+   `./manage.sh flatpak-bump vX.Y.Z` pins the Flatpak manifest. Commit and
+   push.
 6. Update Flathub: open a pull request on
    [`flathub/io.github.gnoooo.typst-ide`](https://github.com/flathub/io.github.gnoooo.typst-ide),
    or review the one opened by `x-checker-data`.

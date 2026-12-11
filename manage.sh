@@ -92,6 +92,7 @@ ${BOLD}${CYAN_DIM}Usage:${NC}
   $0 ${BLUE}flatpak-build${NC}             Build + installe le Flatpak + lints (cache target/.flatpak-builder)
   $0 ${BLUE}flatpak-run${NC}               Lance l'app sandboxée (flatpak run)
   $0 ${BLUE}flatpak-bump${NC} ${YELLOW}<tag>${NC}        Épingle tag/commit dans le manifeste Flatpak (après la sortie d'un tag)
+  $0 ${BLUE}aur-bump${NC} ${YELLOW}<tag>${NC}            Met à jour la somme sha256 du PKGBUILD AUR (après la sortie d'un tag)
   $0 ${BLUE}notices${NC}                   Régénère THIRD_PARTY_NOTICES.md (licences des dépendances)
   $0 ${BLUE}clean${NC} [${YELLOW}cibles${NC}] [${GREEN}opts${NC}]     Nettoie les builds et caches
                                           ${YELLOW}cibles${NC} : build (défaut) | cache | dist | image | all
@@ -203,7 +204,8 @@ set_frontend_version() {
   ( cd "$REPO_ROOT/frontend" && npm version --no-git-tag-version "$1" >/dev/null )
 }
 
-# remplace la première entrée <release> du metainfo Flatpak (version + date)
+# remplace la première entrée <release> du metainfo Flatpak (version + date) ;
+# cmd_bump refuse si cette entrée est encore celle de la version précédente
 set_metainfo_version() {
   sed -i "0,/<release version=/s|<release version=\"[^\"]*\" date=\"[^\"]*\"|<release version=\"$1\" date=\"$2\"|" "$FLATPAK_METAINFO"
 }
@@ -493,6 +495,13 @@ cmd_bump() {
 
   echo "Bump de version : $old -> ${BOLD}$new_version${NC}"
   echo
+
+  # The metainfo <release> entry of the new version is written by hand first
+  # (docs/DEVELOPMENT.md, "Cutting a release"). Without it, the first entry is
+  # still the previous release and rewriting its version would lose its notes.
+  if [ "$meta_old" != "$new_version" ] && [ "$meta_old" = "$old" ]; then
+    die_code "$EXIT_DATAERR" "ajoutez d'abord l'entrée <release version=\"$new_version\"> en tête de $(basename "$FLATPAK_METAINFO") (la première entrée est encore $meta_old, ses notes seraient écrasées)"
+  fi
 
   # --- Écriture ---
   if [ "$dry_run" = "1" ]; then
@@ -1338,6 +1347,28 @@ cmd_flatpak_bump() {
   echo "Faites un dernier point sur le metainfo (entrée <release>, screenshots), puis :"
   echo "    git add packaging/flatpak/ && git commit && git push"
   echo "Note : l'entrée <release> du metainfo est mise à jour par 'manage.sh bump' (avant le tag)."
+  echo "Pensez aussi à ./manage.sh aur-bump $tag (somme de contrôle du PKGBUILD)."
+}
+
+# Met à jour la somme sha256 de l'archive des sources dans le PKGBUILD AUR,
+# une fois le tag publié sur GitHub (l'archive n'existe qu'à partir de là).
+cmd_aur_bump() {
+  [ $# -eq 1 ] || die_code "$EXIT_USAGE" "usage: manage.sh aur-bump <tag>"
+  local tag="$1" version url sum
+  require_file "$PKGBUILD"
+  echo "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || die_code "$EXIT_USAGE" "format de tag attendu : vX.Y.Z"
+  version="${tag#v}"
+  grep -q "^pkgver=$version$" "$PKGBUILD" \
+    || die_code "$EXIT_DATAERR" "le PKGBUILD n'est pas en $version (lancez d'abord ./manage.sh bump $version)"
+  url="https://github.com/gnoooo/typst-ide/archive/$tag.tar.gz"
+  echo "==> sha256 de $url"
+  sum="$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)" \
+    || die_code "$EXIT_UNAVAILABLE" "téléchargement impossible : $url"
+  [ "${#sum}" -eq 64 ] || die_code "$EXIT_UNAVAILABLE" "somme invalide pour $url"
+  # La première somme du tableau est celle de l'archive (source=(archive desktop)).
+  sed -i "0,/^sha256sums=('[0-9a-f]\{64\}'/s//sha256sums=('$sum'/" "$PKGBUILD"
+  grep -q "^sha256sums=('$sum'" "$PKGBUILD" || die_code "$EXIT_SOFTWARE" "PKGBUILD : la ligne sha256sums n'a pas été trouvée"
+  echo "    ${GREEN}OK${NC} PKGBUILD -> $sum"
 }
 
 # ---------------------
@@ -1370,6 +1401,7 @@ case "$cmd" in
   flatpak-build)   cmd_flatpak_build ;;
   flatpak-run)     cmd_flatpak_run "$@" ;;
   flatpak-bump)    cmd_flatpak_bump "$@" ;;
+  aur-bump)        cmd_aur_bump "$@" ;;
   notices)         python3 "$REPO_ROOT/dev/scripts/third_party_notices.py" generate ;;
   clean)   cmd_clean "$@" ;;
   dev)     cmd_dev ;;
