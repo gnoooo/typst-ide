@@ -28,6 +28,7 @@ use commands::search;
 use commands::spell;
 use commands::templates;
 use commands::themes;
+use commands::update;
 use state::{CompileState, HistoryDbState, NotesDbState, PdfExportPathState, ProjectRootState};
 
 /// Initialises one of the SQLite databases, showing a native error dialog and
@@ -207,6 +208,8 @@ fn main() {
             spell::spell_suggest,
             spell::spell_add_word,
             spell::spell_preload,
+            update::check_update,
+            update::update_check_default,
             export::export_images,
             fs::open_folder_dialog,
             fs::create_project,

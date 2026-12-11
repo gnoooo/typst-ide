@@ -5,3 +5,4 @@ pub mod fs;
 pub mod search;
 pub mod spell;
 pub mod universe;
+pub mod update;

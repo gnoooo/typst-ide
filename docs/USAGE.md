@@ -173,6 +173,16 @@ button) lists the markers of the document: search, filter, and click to jump
 to the line. `Ctrl+Shift+M` inserts a marker at the cursor. Only real comments
 count, so a `//` inside a string or a URL never creates a marker.
 
+## Updates
+
+**Help > Check for updates** asks GitHub whether a newer Typst IDE is
+published. When there is one, **Help > Get Typst IDE x.y.z** opens its release
+page. The app never downloads or installs anything itself.
+
+**Help > Check at startup** runs the same check when the app starts, at most
+once a day. It is on by default for the AppImage and Windows builds only. The
+Flatpak, AUR, deb and rpm packages are updated by their package manager.
+
 ## Keyboard shortcuts
 
 | Keys | Action |

@@ -31,6 +31,7 @@ import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
 import { registerTypstAssist } from "./typst-assist.js";
 import { openProjectSearch } from "./project-search.js";
 import { openPackageBrowser } from "./package-browser.js";
+import { initUpdateCheck } from "./update-check.js";
 import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, setSpellLang, onSpellSettingsChange, LANGS as SPELL_LANGS } from "./spellcheck.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
@@ -346,6 +347,10 @@ async function main() {
     run: () => browsePackages(),
   });
   notifySaveIndicator(false);
+
+  // ## New version check (Help menu) ################################
+  // Not awaited: a slow network must not hold the startup.
+  initUpdateCheck().catch((e) => console.warn('[update] check failed', e));
 
   // ## Shortcuts ##################################################
   registerShortcuts({

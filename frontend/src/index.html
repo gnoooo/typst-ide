@@ -386,6 +386,30 @@
                             </li>
                             <li class="separator"></li>
                             <li>
+                                <button id="menu-check-update">
+                                    <span data-i18n="menu.check_update">Rechercher une mise à jour</span>
+                                </button>
+                            </li>
+                            <li>
+                                <button id="menu-update-available" hidden>
+                                    <span id="menu-update-available-label"></span>
+                                    <span class="material-symbols-outlined" style="font-size: 16px">open_in_new</span>
+                                </button>
+                            </li>
+                            <li>
+                                <label class="menu-checkbox">
+                                    <span class="checkbox-box">
+                                        <input
+                                            type="checkbox"
+                                            id="update-auto-toggle"
+                                        />
+                                        <span class="material-symbols-outlined checkbox-check">check</span>
+                                    </span>
+                                    <span data-i18n="menu.update_auto">Vérifier au démarrage</span>
+                                </label>
+                            </li>
+                            <li class="separator"></li>
+                            <li>
                                 <button id="menu-docs-typst" data-tauri-open-url="https://typst.app/docs/">
                                     <span data-i18n="menu.docs_typst">Documentation Typst</span>
                                     <span class="material-symbols-outlined" style="font-size: 16px">open_in_new</span>

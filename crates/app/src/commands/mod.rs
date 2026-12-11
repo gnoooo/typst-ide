@@ -22,3 +22,4 @@ pub mod search;
 pub mod spell;
 pub mod templates;
 pub mod themes;
+pub mod update;

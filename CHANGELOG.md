@@ -9,6 +9,7 @@
 - **Typst Universe packages** : **Edit > Typst Universe packages…** searches the official package list by name, keyword or description, and inserts the `#import` of the chosen version at the cursor. The list is kept for a day and still works offline.
 - **Spell checking** : unknown words of the text are underlined, in French or English. Code, math, raw text, labels, links and comments are left out. `Ctrl+.` or right-click > **Spelling suggestions** lists the corrections and **Add to dictionary**. It can be turned off and its language chosen in the **View** menu.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
+- **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
 
 ### Editor
 
