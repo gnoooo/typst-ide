@@ -20,7 +20,7 @@
 
 import { t } from '../i18n/index.js'
 import { toggleConsole } from "./toolbar.js";
-import { isToggleConsoleShortcut } from "./shortcut-keys.js";
+import { isToggleConsoleShortcut, isPlainTextField } from "./shortcut-keys.js";
 import {
   webviewZoomIn,
   webviewZoomOut,
@@ -225,7 +225,8 @@ export function registerShortcuts({
       }
       // Ctrl+Alt+M : open the marker book. Do not require ctrlKey, when
       // the combo is seen as AltGr, WebKitGTK may report altKey only.
-      if (e.altKey && !e.shiftKey && isMKey(e)) {
+      // Text fields outside the editor keep AltGr+M, so "µ" can be typed.
+      if (e.altKey && !e.shiftKey && isMKey(e) && !isPlainTextField(e.target)) {
         e.preventDefault();
         openMarkerBook();
       }
@@ -238,7 +239,7 @@ export function registerShortcuts({
   document.addEventListener(
     "keypress",
     (e) => {
-      if (e.altKey && (e.key === "µ" || e.key === "μ")) {
+      if (e.altKey && (e.key === "µ" || e.key === "μ") && !isPlainTextField(e.target)) {
         e.preventDefault();
         openMarkerBook();
       }
@@ -248,6 +249,7 @@ export function registerShortcuts({
 }
 
 // ## Helpers #######################################################
+
 
 /**
  * Wrap the current selection (or insert empty markers at cursor) with prefix/suffix
