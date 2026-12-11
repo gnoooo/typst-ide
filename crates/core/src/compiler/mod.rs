@@ -1,4 +1,5 @@
 pub mod compile;
+pub mod ide;
 
 pub use compile::{
     ClickResult, DEFAULT_MAIN_PATH, DiagnosticInfo, JumpPos, PreviewImage, PreviewResult,
@@ -7,3 +8,4 @@ pub use compile::{
     preview_jump, preview_pages, reset_preview_state, resolve_click, set_preview_image_base,
     warm_up,
 };
+pub use ide::{CompletionItem, Completions, HoverInfo, complete_at, hover_at};

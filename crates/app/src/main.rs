@@ -194,6 +194,8 @@ fn main() {
             preview::preview_jump,
             preview::invalidate_file_cache,
             preview::resolve_preview_click,
+            preview::complete,
+            preview::hover,
             fs::open_folder_dialog,
             fs::create_project,
             fs::open_project,

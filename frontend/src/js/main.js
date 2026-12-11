@@ -27,6 +27,7 @@ import { openModal, showPrompt } from "./modal.js";
 import { showToast } from "./toast.js";
 import { initWordCount } from "./word-count.js";
 import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
+import { registerTypstAssist } from "./typst-assist.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -250,6 +251,7 @@ async function main() {
   initWordCount(editor);
   registerOutline();
   addOutlineAction(editor, t('menu.outline'));
+  registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });
   notifySaveIndicator(false);
 
   // ## Shortcuts ##################################################
