@@ -267,12 +267,24 @@ struct FileEntry {
     checked: u64,
 }
 
-/// Size of the content edges hashed into the fingerprint (first and last
-/// `SAMPLE_EDGE` bytes, 8 KB read at cache-check time, still negligible).
-/// shortcut: content between the two edge samples is not hashed, a rewrite
-/// entirely in the middle of a larger file keeps its fingerprint, upgrade to
-/// a full content hash if that case ever matters
+/// Files up to this size (64 KB, every realistic `.typ` source and small
+/// assets) are hashed in full, so a same-length edit in the middle with an
+/// unchanged mtime is still caught. Larger files (images, fonts, data) hash
+/// only their edges: re-reading them whole on every compilation would cost
+/// far more than the case it guards against.
+const FULL_HASH_MAX_SIZE: usize = 64 * 1024;
+
+/// Size of the content edges hashed into the fingerprint of larger files
+/// (first and last `SAMPLE_EDGE` bytes, 8 KB read at cache-check time).
+/// A rewrite entirely in the middle of such a file keeps its fingerprint.
 const SAMPLE_EDGE: usize = 4096;
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
 
 fn hash_sample(head: &[u8], tail: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -282,16 +294,23 @@ fn hash_sample(head: &[u8], tail: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Edge sample hash from full content (cache fill, bytes already read).
+/// Content hash from full bytes (cache fill, bytes already read).
 fn sample_from_bytes(bytes: &[u8]) -> u64 {
     let len = bytes.len();
+    if len <= FULL_HASH_MAX_SIZE {
+        return hash_bytes(bytes);
+    }
     let head = &bytes[..len.min(SAMPLE_EDGE)];
     let tail = &bytes[len.saturating_sub(len.min(SAMPLE_EDGE))..];
     hash_sample(head, tail)
 }
 
-/// Edge sample hash from the file itself (cache hit verification).
+/// Content hash from the file itself (cache hit verification).
 fn sample_from_file(path: &Path, len: u64) -> std::io::Result<u64> {
+    if len <= FULL_HASH_MAX_SIZE as u64 {
+        let bytes = std::fs::read(path)?;
+        return Ok(hash_bytes(&bytes));
+    }
     let edge = len.min(SAMPLE_EDGE as u64) as usize;
     let mut file = std::fs::File::open(path)?;
     let mut head = vec![0u8; edge];
@@ -1441,6 +1460,39 @@ mod tests {
         assert!(
             matches!(err, PackageError::MalformedArchive(_)),
             "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn same_length_middle_edit_with_unchanged_mtime_is_re_read() {
+        let dir = tempdir().unwrap();
+        let (mut world, path) = test_world(dir.path());
+        // 32 KB file: well above 2 * SAMPLE_EDGE (8 KB), so the middle is
+        // outside the 4 KB head/tail edges.
+        let mut content = vec![b'a'; 32 * 1024];
+        std::fs::write(&path, &content).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let id = project_file_id("img.png");
+
+        let first = world.file(id).unwrap();
+        assert_eq!(first[16 * 1024], b'a');
+
+        // Edit in the middle while keeping the exact same length and mtime.
+        content[16 * 1024] = b'Z';
+        std::fs::write(&path, &content).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+
+        world.begin_compile();
+        let second = world.file(id).unwrap();
+        assert_eq!(
+            second[16 * 1024],
+            b'Z',
+            "same-length middle edit with unchanged mtime must not be served stale"
         );
     }
 }
