@@ -14,6 +14,24 @@ const MAX_THEME_BYTES: u64 = 1024 * 1024;
 const FORMAT_ID: &str = "typst-ide-color-scheme";
 const FORMAT_VERSION: u64 = 1;
 const THEMES_DIR: &str = "themes";
+const BUNDLED_THEMES: &[(&str, &str)] = &[
+    (
+        "catppuccin.json",
+        include_str!("../../themes/catppuccin.json"),
+    ),
+    ("dracula.json", include_str!("../../themes/dracula.json")),
+    ("gruvbox.json", include_str!("../../themes/gruvbox.json")),
+    ("kanagawa.json", include_str!("../../themes/kanagawa.json")),
+    ("nord.json", include_str!("../../themes/nord.json")),
+    (
+        "solarized.json",
+        include_str!("../../themes/solarized.json"),
+    ),
+    (
+        "tokyo-night.json",
+        include_str!("../../themes/tokyo-night.json"),
+    ),
+];
 const README: &str = "\
 Typst IDE themes
 ================
@@ -59,7 +77,26 @@ pub(crate) fn themes_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if !readme.exists() {
         let _ = std::fs::write(&readme, README);
     }
+    install_bundled_themes(&dir);
     Ok(dir)
+}
+
+/// Copy bundled themes without replacing files edited or supplied by the user.
+fn install_bundled_themes(root: &Path) {
+    for &(file, payload) in BUNDLED_THEMES {
+        let path = root.join(file);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                eprintln!("Themes: cannot inspect {}: {error}", path.display());
+                continue;
+            }
+        }
+        if let Err(error) = write_theme_at(root, file, payload) {
+            eprintln!("Themes: cannot install {}: {error}", path.display());
+        }
+    }
 }
 
 /// A theme file name must be one normal path component ending in `.json`.
@@ -233,6 +270,30 @@ mod tests {
         "name": "Test",
         "light": { "--bg": "#ffffff" }
     }"##;
+
+    #[test]
+    fn installs_bundled_themes_without_overwriting() {
+        let root = tempdir().unwrap();
+        install_bundled_themes(root.path());
+
+        let themes = list_themes_at(root.path()).unwrap();
+        assert_eq!(themes.len(), BUNDLED_THEMES.len());
+        for theme in themes {
+            let doc: serde_json::Value = serde_json::from_str(&theme.content).unwrap();
+            assert_eq!(doc["format"], FORMAT_ID);
+            assert_eq!(doc["formatVersion"], FORMAT_VERSION);
+            assert!(doc["name"].as_str().is_some());
+            assert!(doc["light"].is_object() || doc["dark"].is_object());
+        }
+
+        let file = BUNDLED_THEMES[0].0;
+        std::fs::write(root.path().join(file), "customized").unwrap();
+        install_bundled_themes(root.path());
+        assert_eq!(
+            read_theme_at(root.path(), file).unwrap().as_deref(),
+            Some("customized")
+        );
+    }
 
     #[test]
     fn validates_file_names() {

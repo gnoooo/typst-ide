@@ -33,7 +33,21 @@ hand except themes.
 
 Themes are JSON files in the `themes/` folder of the configuration directory
 (see [Where files are stored](#where-files-are-stored)). The app ships
-`default.json` with a light and a dark palette.
+`default.json` with a light and a dark palette, plus these themes based on
+their upstream palettes:
+
+| Theme | Variants | Palette source |
+|---|---|---|
+| Catppuccin | Latte (light), Mocha (dark) | [catppuccin](https://github.com/catppuccin/catppuccin) |
+| Dracula | dark | [dracula](https://github.com/dracula/dracula-theme) |
+| Gruvbox | light, dark | [gruvbox](https://github.com/morhetz/gruvbox) |
+| Kanagawa | Lotus (light), Wave (dark) | [kanagawa.nvim](https://github.com/rebelot/kanagawa.nvim) |
+| Nord | dark | [nord](https://github.com/nordtheme/nord) |
+| Solarized | light, dark | [solarized](https://github.com/altercation/solarized) |
+| Tokyo Night | dark | [tokyonight.nvim](https://github.com/folke/tokyonight.nvim) |
+
+Bundled themes are copied to the folder when missing. Existing files are never
+overwritten, so they can be customized like any other theme.
 
 **Help > Change theme** lists the themes, and **Help > Open themes folder**
 opens the folder in your file manager. After editing a file, use the picker's
