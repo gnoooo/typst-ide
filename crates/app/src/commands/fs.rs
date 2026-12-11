@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::i18n;
 use crate::portal;
@@ -1217,6 +1220,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn replacing_a_file_with_itself_is_rejected_without_truncating_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.typ");
+        std::fs::write(&file, "keep this content").unwrap();
+
+        assert!(super::replace_file_from(&file, &file).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this content");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_with_a_hard_link_to_it_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.typ");
+        let alias = dir.path().join("alias.typ");
+        std::fs::write(&file, "keep this content").unwrap();
+        std::fs::hard_link(&file, &alias).unwrap();
+
+        assert!(super::replace_file_from(&alias, &file).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this content");
+    }
+
     // -----------------------------------------------------------
     // copy_dir_recursive (no symlink loops, no copy into itself)
     // -----------------------------------------------------------
@@ -1742,13 +1768,66 @@ pub async fn replace_file(app: tauri::AppHandle, path: String) -> Result<String,
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    std::fs::copy(&src, &dest_pb).map_err(|e| {
+    replace_file_from(&src, &dest_pb).map_err(|e| {
         i18n::tf(
             "backend.fs.replace_failed",
-            &[("name", &name), ("error", &e.to_string())],
+            &[("name", &name), ("error", &e)],
         )
     })?;
     Ok(name)
+}
+
+fn replace_file_from(src: &Path, dest: &Path) -> Result<(), String> {
+    let same_path = matches!(
+        (std::fs::canonicalize(src), std::fs::canonicalize(dest)),
+        (Ok(src), Ok(dest)) if src == dest
+    );
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        same_path
+            || matches!((std::fs::metadata(src), std::fs::metadata(dest)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+    };
+    #[cfg(not(unix))]
+    let same_file = same_path;
+    if same_file {
+        return Err("source and destination are the same file".to_string());
+    }
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let name = dest
+        .file_name()
+        .ok_or_else(|| "destination has no filename".to_string())?
+        .to_string_lossy();
+    let (tmp_path, mut output) = loop {
+        let candidate = dest.with_file_name(format!(
+            ".{name}.replace-{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+
+    let result = (|| {
+        let mut input = std::fs::File::open(src)?;
+        std::io::copy(&mut input, &mut output)?;
+        // The replaced file keeps its own permissions, only its content changes.
+        output.set_permissions(std::fs::metadata(dest)?.permissions())?;
+        output.sync_all()?;
+        std::fs::rename(&tmp_path, dest)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp_path);
+    }
+    result.map_err(|error| error.to_string())
 }
 
 /// Reveals a file or folder in the OS file manager.
