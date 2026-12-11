@@ -43,6 +43,19 @@ export function onSaved(fn) {
     onSavedListeners.push(fn);
 }
 
+/**
+ * Reports that the app itself wrote `relPath` (a project-wide replace) with
+ * content of FNV-1a hash `hash`, like an autosave: the external change
+ * detection must not take this write for someone else's.
+ * @param {string} relPath - Project-relative path
+ * @param {string} hash
+ */
+export function notifyFileWritten(relPath, hash) {
+    if (!currentProject) return;
+    const path = `${currentProject.path}/${relPath}`;
+    onSavedListeners.forEach(fn => fn({ path, hash }));
+}
+
 /** Whether an autosave is being written right now. */
 export function isSaveInFlight() {
     return _inFlightSave !== null;

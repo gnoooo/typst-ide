@@ -30,6 +30,7 @@ import {
     onSaved,
     withoutAutosave,
     retargetPendingSave,
+    notifyFileWritten,
 } from './project.js';
 
 /** @type {import('monaco-editor').editor.IStandaloneCodeEditor|null} */
@@ -358,10 +359,13 @@ export function closeDeletedFiles(relPath) {
  * @param {string} content
  */
 export function applyDiskContent(relPath, content) {
-    const entry = _files.get(normalizePath(relPath));
+    const path = normalizePath(relPath);
+    const entry = _files.get(path);
     if (!entry) return;
     const { model } = entry;
     entry.savedHash = hashText(content);
+    // The external change detection compares the disk with this hash.
+    notifyFileWritten(path, entry.savedHash);
     if (model.getValue() === content) return;
     withoutAutosave(() => {
         model.pushStackElement();

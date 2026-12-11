@@ -318,6 +318,15 @@ describe('applyDiskContent (project-wide replace)', () => {
         expect(ws.getOpenPaths()).toEqual(['main.typ']);
     });
 
+    it('reports the write so it is not taken for an external change', async () => {
+        const { project, ws } = await setup();
+        const seen = [];
+        project.onSaved((e) => seen.push(e));
+        ws.applyDiskContent('main.typ', 'replaced');
+        const { hashText } = await import('../src/js/file-hash.js');
+        expect(seen).toEqual([{ path: '/proj/main.typ', hash: hashText('replaced') }]);
+    });
+
     it('ignores files that are not open', async () => {
         const { ws, editor } = await setup();
         ws.applyDiskContent('chapters/intro.typ', 'x');
