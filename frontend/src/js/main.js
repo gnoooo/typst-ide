@@ -32,7 +32,7 @@ import { openBibliography } from './bibliography/bibliography.js';
 import { updateBtn, populateStructureDropdown } from "./structures.js";
 import { initFileSync } from "./file-sync.js";
 import { exportConfig, importConfig } from "./config.js";
-import { getThemeMode, initColorScheme, openThemesFolder } from "./color-scheme.js";
+import { getThemeMode, initColorScheme, openThemesFolder, watchActiveTheme } from "./color-scheme.js";
 import { openThemePicker } from "./theme-picker.js";
 import { readImage } from "@tauri-apps/plugin-clipboard-manager";
 import {
@@ -162,6 +162,7 @@ async function main() {
 
   initTheme((theme) => setEditorTheme(theme));
   await initColorScheme({ createDefault: true });
+  watchActiveTheme();
   setEditorTheme(getThemeMode());
   window.__TAURI__.event.listen("theme:changed", (event) => {
     const { theme } = event.payload ?? {};

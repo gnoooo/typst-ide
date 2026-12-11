@@ -34,8 +34,9 @@ Themes are JSON files in the `themes/` folder of the configuration directory
 `default.json` with a light and a dark palette.
 
 **Help > Change theme** lists the themes, and **Help > Open themes folder**
-opens the folder in your file manager. After editing a file, use the picker's
-**Reload** button.
+opens the folder in your file manager. Changes to the active theme are applied
+automatically. The picker's **Reload** button refreshes the list when theme
+files are added or removed.
 
 ```json
 {

@@ -153,6 +153,12 @@ fn main() {
             app.manage(ProjectRootState(Mutex::new(None)));
             app.manage(PdfExportPathState(Mutex::new(None)));
 
+            // Theme hot reload is cosmetic: never prevent startup if the OS
+            // cannot create a filesystem watcher.
+            if let Err(error) = themes::watch_themes(app.handle()) {
+                eprintln!("Themes: cannot watch theme files: {error}");
+            }
+
             // Tutorial window on first launch (flag = already shown once)
             let tutorial_flag = data_dir.join("tutorial_seen");
             if !tutorial_flag.exists() {
