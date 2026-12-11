@@ -13,6 +13,9 @@
  *  The mode is transient: nothing is persisted, each launch starts embedded.
  */
 
+import { t } from '../i18n/index.js';
+import { showToast } from './toast.js';
+
 let _active = false;
 let _onStateChange = null;
 let _handlers = {};
@@ -85,13 +88,19 @@ export async function setExternalPreview(active) {
         applyLayout(true);
         const ok = await ensureOpen();
         if (!ok) {
+            // Back to the built-in preview, and tell why the toggle did nothing.
             applyLayout(false);
+            showToast('error', t('preview.window_error'));
             return;
         }
         _onStateChange?.(true);
     } else {
         applyLayout(false);
-        await window.__TAURI__.core?.invoke('close_preview_window');
+        try {
+            await window.__TAURI__.core?.invoke('close_preview_window');
+        } catch (e) {
+            console.warn('[preview] close failed', e);
+        }
         _onStateChange?.(false);
     }
 }
@@ -115,8 +124,13 @@ function applyLayout(active) {
 }
 
 async function ensureOpen() {
-    const ok = await window.__TAURI__.core?.invoke('ensure_preview_window');
-    return ok === true;
+    try {
+        const ok = await window.__TAURI__.core?.invoke('ensure_preview_window');
+        return ok === true;
+    } catch (e) {
+        console.warn('[preview] window failed', e);
+        return false;
+    }
 }
 
 async function resolvePreviewClick(payload) {

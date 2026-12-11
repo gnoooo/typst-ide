@@ -11,6 +11,7 @@
  */
 
 import { t } from '../i18n/index.js';
+import { showToast } from './toast.js';
 import { getCurrentProject, onProjectChange, onSaved } from './project.js';
 import { closeDropdowns } from './toolbar.js';
 import {
@@ -297,7 +298,9 @@ export function initFileSwitcher() {
     });
     manage?.addEventListener('click', () => {
         closeDropdowns();
-        import('./manage_files/index.js').then((m) => m.openFileManager());
+        import('./manage_files/index.js')
+            .then((m) => m.openFileManager())
+            .catch((e) => showToast('error', t('error.module_load', { error: String(e) })));
     });
 
     onProjectChange(() => {

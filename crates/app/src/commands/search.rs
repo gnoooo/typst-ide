@@ -14,15 +14,16 @@ pub async fn search_in_project<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     query: String,
     case_sensitive: bool,
-) -> SearchResults {
+) -> Result<SearchResults, String> {
     let Some(root) = crate::commands::fs::anchored_project_root(&app) else {
-        return SearchResults::default();
+        return Ok(SearchResults::default());
     };
+    // A panic of the search thread is an error, not "no match".
     tauri::async_runtime::spawn_blocking(move || {
         search_project(&root, &query, case_sensitive, MAX_HITS)
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())
 }
 
 /// Replaces the matches of `query` by `replacement` in `targets` (files, or
@@ -34,13 +35,14 @@ pub async fn replace_in_project<R: tauri::Runtime>(
     replacement: String,
     case_sensitive: bool,
     targets: Vec<ReplaceTarget>,
-) -> ReplaceResults {
+) -> Result<ReplaceResults, String> {
     let Some(root) = crate::commands::fs::anchored_project_root(&app) else {
-        return ReplaceResults::default();
+        return Ok(ReplaceResults::default());
     };
+    // A panic of the replace thread may have written some files: say so.
     tauri::async_runtime::spawn_blocking(move || {
         replace(&root, &query, &replacement, case_sensitive, &targets)
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())
 }

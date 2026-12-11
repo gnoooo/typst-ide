@@ -50,6 +50,9 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
   // it at its old path: write it first.
   if (!(await flushPendingSave())) return;
 
+  // Built from the tree before the move: once the tree is refreshed, the
+  // files of a moved folder are only listed under their new paths.
+  const mapping = buildPathMapping(relPath, newRelPath);
   try {
     // Typing during the rename must not recreate the old path.
     await withAutosaveHeld(async () => {
@@ -57,7 +60,7 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
         oldPath: `${project.path}/${relPath}`,
         newPath: `${project.path}/${newRelPath}`,
       });
-      renameOpenFiles(buildPathMapping(relPath, newRelPath));
+      renameOpenFiles(mapping);
     });
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (targetDir) addExpanded(targetDir);
@@ -68,7 +71,7 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
     return;
   }
 
-  await updateEditorReferences(buildPathMapping(relPath, newRelPath));
+  await updateEditorReferences(mapping);
 }
 
 export async function handleRename(relPath, container) {
@@ -105,6 +108,9 @@ export async function handleRename(relPath, container) {
   // Same as a move: never let the autosave recreate the old name.
   if (!(await flushPendingSave())) return;
 
+  // Built from the tree before the move: once the tree is refreshed, the
+  // files of a moved folder are only listed under their new paths.
+  const mapping = buildPathMapping(relPath, newRelPath);
   try {
     // Typing during the rename must not recreate the old path.
     await withAutosaveHeld(async () => {
@@ -112,7 +118,7 @@ export async function handleRename(relPath, container) {
         oldPath: `${project.path}/${relPath}`,
         newPath: `${project.path}/${newRelPath}`,
       });
-      renameOpenFiles(buildPathMapping(relPath, newRelPath));
+      renameOpenFiles(mapping);
     });
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (parentDir) addExpanded(parentDir);
@@ -123,14 +129,14 @@ export async function handleRename(relPath, container) {
     return;
   }
 
-  await updateEditorReferences(buildPathMapping(relPath, newRelPath));
+  await updateEditorReferences(mapping);
 }
 
 function validateFileName(v) {
   return /[<>:"/\\|?*]/.test(v) ? t('file.rename_invalid') : true;
 }
 
-function buildPathMapping(oldRel, newRel) {
+export function buildPathMapping(oldRel, newRel) {
   const map = {};
   if (oldRel === newRel) return map;
   map[oldRel] = newRel;
@@ -143,7 +149,7 @@ function buildPathMapping(oldRel, newRel) {
   return map;
 }
 
-async function updateEditorReferences(map) {
+export async function updateEditorReferences(map) {
   const entries = Object.entries(map).filter(([oldPath, newPath]) => oldPath !== newPath);
   if (entries.length === 0) return;
 

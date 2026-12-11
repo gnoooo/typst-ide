@@ -368,22 +368,23 @@ export async function importConfig() {
 
   applySettings(doc.settings, settingsKeysForSelection(selection));
 
-  let summary;
-  try {
-    const calls = [];
-    if (selection.notes) calls.push(invoke('import_notes_data', { notes: doc.notes ?? [] }));
-    if (selection.history) calls.push(invoke('import_history_data', { entries: doc.history ?? [] }));
-    if (selection.templates) calls.push(invoke('import_templates_data', { templates: doc.templates ?? {} }));
-    const results = await Promise.all(calls);
+  // Every section is imported even when another one fails: the settings are
+  // already applied, so the user is told exactly what did not make it.
+  const sections = [];
+  if (selection.notes) sections.push(['notes', invoke('import_notes_data', { notes: doc.notes ?? [] })]);
+  if (selection.history) sections.push(['history', invoke('import_history_data', { entries: doc.history ?? [] })]);
+  if (selection.templates) sections.push(['templates', invoke('import_templates_data', { templates: doc.templates ?? {} })]);
+  const results = await Promise.allSettled(sections.map(([, call]) => call));
 
-    let i = 0;
-    summary = { notes: 0, history: 0, templates: null };
-    if (selection.notes) summary.notes = results[i++] ?? 0;
-    if (selection.history) summary.history = results[i++] ?? 0;
-    if (selection.templates) summary.templates = results[i++] ?? null;
-  } catch (error) {
-    showToast('error', t('config.import_error', { error: String(error) }));
-    return;
+  const summary = { notes: 0, history: 0, templates: null };
+  const failed = [];
+  results.forEach((result, i) => {
+    const name = sections[i][0];
+    if (result.status === 'fulfilled') summary[name] = result.value ?? summary[name];
+    else failed.push(`${t(`config.section_${name}`)} (${String(result.reason)})`);
+  });
+  if (failed.length) {
+    showToast('error', t('config.import_partial', { sections: failed.join(', ') }));
   }
 
   const files = summary.templates?.files_written ?? 0;

@@ -27,6 +27,8 @@
 - **Language switch** : the editor commands (`F1` palette, right-click menu) take the new language at once.
 - **Writing helpers** : completion and tooltips no longer wait for a compile in progress (`Ctrl+Space` still does), and find the cursor faster in long files.
 - **Rename while typing** : what is typed during a rename or move is written to the new file instead of recreating the old one.
+- **Move a folder** : the references to the files of a moved or renamed folder (`#include "chapters/intro.typ"`) are updated again in the editor.
+- **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 
 ### Notes

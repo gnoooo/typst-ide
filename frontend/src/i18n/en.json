@@ -1,5 +1,7 @@
 {
   "error.startup": "Startup error: {error}",
+  "error.module_load": "Could not open this window: {error}",
+  "error.open_url": "Could not open the link: {error}",
 
   "menu.file": "File",
   "menu.new_project": "New project",
@@ -31,6 +33,7 @@
   "search.replace_done": "{count} replacements in {files} files",
   "search.replace_failed": "Could not write: {files}",
   "search.replace_save_first": "The file in the editor could not be saved: nothing was replaced",
+  "search.error": "Search failed: {error}",
   "menu.packages": "Typst Universe packages…",
   "packages.title": "Typst Universe packages",
   "packages.search": "Search a package by name, keyword or description",
@@ -120,6 +123,7 @@
   "preview.zoom_in": "Zoom in preview",
   "preview.zoom_out": "Zoom out preview",
   "preview.embed": "Re-embed into the main window",
+  "preview.window_error": "Could not open the preview window, the preview stays in the main window.",
 
   "diagnostic.hint": "Hint: {hints}",
   "filesync.resolve_first": "Resolve the external change first: keep your version or reload from disk.",
@@ -452,6 +456,7 @@
   "config.section_notes": "Notes",
   "config.section_history": "History",
   "config.section_templates": "Local templates",
+  "config.import_partial": "Not imported: {sections}. The rest of the configuration was applied.",
 
   "font.change_title": "Change editor font",
   "font.prompt_label": "Font name (e.g. \"Fira Code\", \"JetBrains Mono\", \"Cascadia Mono\")",

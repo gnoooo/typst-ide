@@ -1,5 +1,7 @@
 {
   "error.startup": "Erreur au démarrage : {error}",
+  "error.module_load": "Impossible d'ouvrir cette fenêtre : {error}",
+  "error.open_url": "Impossible d'ouvrir le lien : {error}",
 
   "menu.file": "Fichier",
   "menu.new_project": "Nouveau projet",
@@ -31,6 +33,7 @@
   "search.replace_done": "{count} remplacements dans {files} fichiers",
   "search.replace_failed": "Écriture impossible : {files}",
   "search.replace_save_first": "Le fichier de l'éditeur n'a pas pu être enregistré : rien n'a été remplacé",
+  "search.error": "La recherche a échoué : {error}",
   "menu.packages": "Paquets Typst Universe…",
   "packages.title": "Paquets Typst Universe",
   "packages.search": "Chercher un paquet par nom, mot-clé ou description",
@@ -120,6 +123,7 @@
   "preview.zoom_in": "Agrandir l'aperçu",
   "preview.zoom_out": "Réduire l'aperçu",
   "preview.embed": "Réintégrer dans la fenêtre principale",
+  "preview.window_error": "Impossible d'ouvrir la fenêtre d'aperçu, l'aperçu reste dans la fenêtre principale.",
 
   "diagnostic.hint": "Indice : {hints}",
   "filesync.resolve_first": "Résolvez d'abord la modification externe : gardez votre version ou rechargez depuis le disque.",
@@ -453,6 +457,7 @@
   "config.section_notes": "Notes",
   "config.section_history": "Historique",
   "config.section_templates": "Modèles locaux",
+  "config.import_partial": "Non importé : {sections}. Le reste de la configuration a été appliqué.",
 
   "font.change_title": "Changer la police de l'éditeur",
   "font.prompt_label": "Nom de la police (ex: \"Fira Code\", \"JetBrains Mono\", \"Cascadia Mono\")",

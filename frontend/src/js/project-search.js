@@ -266,17 +266,19 @@ export function openProjectSearch({ initial = '', onReveal, onReplaced = () => {
         }
         await flushPendingSave();
         let results;
+        let error = null;
         try {
             results = await invoke('search_in_project', { query, caseSensitive: caseBox.checked });
         } catch (e) {
             console.warn('[search] failed', e);
             results = { hits: [], truncated: false };
+            error = String(e);
         }
         if (mine !== seq) return; // a newer query is on its way
         last = results;
         lastQuery = query;
         render();
-        status.textContent = summary(results, query);
+        status.textContent = error ? t('search.error', { error }) : summary(results, query);
     };
     const schedule = () => {
         clearTimeout(timer);

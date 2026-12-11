@@ -159,7 +159,9 @@ async function main() {
   document.addEventListener(
     "paste",
     (event) => {
-      if (editor.hasTextFocus()) onImagePaste(event);
+      if (editor.hasTextFocus()) {
+        onImagePaste(event).catch((e) => console.warn('[paste] image paste failed', e));
+      }
     },
     true,
   );
@@ -417,12 +419,16 @@ async function main() {
   bindMenuAction("manage-keytags", () => openKeytagManager());
 
   // File manager buttons
-  const openFileManager = () => import('./manage_files/index.js').then((m) => m.openFileManager());
+  const openFileManager = () => import('./manage_files/index.js')
+    .then((m) => m.openFileManager())
+    .catch((e) => showToast('error', t('error.module_load', { error: String(e) })));
   bindMenuAction("manage-files-btn", () => openFileManager());
   bindMenuAction("manage-project-files", () => openFileManager());
 
   // Template manager button
-  const openTemplateManager = () => import('./templates/index.js').then((m) => m.openTemplateManager());
+  const openTemplateManager = () => import('./templates/index.js')
+    .then((m) => m.openTemplateManager())
+    .catch((e) => showToast('error', t('error.module_load', { error: String(e) })));
   bindMenuAction("manage-templates", () => openTemplateManager());
 
   // Tutorial window (Aide menu)
@@ -554,7 +560,10 @@ function bindOpenUrl(id) {
   el.addEventListener("click", (e) => {
     e.preventDefault();
     const url = el.getAttribute("data-tauri-open-url");
-    if (url) window.__TAURI__.opener.openUrl(url);
+    if (url) {
+      Promise.resolve(window.__TAURI__.opener.openUrl(url))
+        .catch((e) => showToast('error', t('error.open_url', { error: String(e) })));
+    }
   });
 }
 
