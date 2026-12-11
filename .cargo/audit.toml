@@ -1,0 +1,16 @@
+# cargo audit configuration (read by `cargo audit` in CI and locally).
+#
+# Each ignored advisory says why it does not apply and when to remove it.
+# Review this list whenever Typst is updated.
+
+[advisories]
+ignore = [
+    # quick-xml 0.38 (quadratic duplicate-attribute check, unbounded namespace
+    # declarations). Pulled by Typst itself: typst-library -> hayagriva ->
+    # citationberg, which reads CSL styles and locales. The app only parses
+    # the styles bundled with Typst and the user's own files, so this is at
+    # worst a slow bibliography on a crafted local file. Cannot be updated
+    # here: remove once a Typst release ships citationberg on quick-xml >= 0.41.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
