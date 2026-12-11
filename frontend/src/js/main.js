@@ -62,12 +62,6 @@ async function main() {
     btn.addEventListener('click', () => { setLang(btn.dataset.lang); populateStructureDropdown(); })
   })
 
-  if (!window.__TAURI__) {
-    document.body.innerHTML =
-      `<p style="color:red;padding:1rem">${t('error.tauri_api_unavailable')}</p>`;
-    return;
-  }
-
   // ## Bootstrap UI #############################################
   initToolbar();
   await initWebviewZoom();
@@ -698,7 +692,11 @@ async function savePdf(editor, forcePrompt = false) {
   }
 }
 
-main();
+main().catch((err) => {
+  // A failed startup step must say so instead of leaving a blank window.
+  console.error('Startup failed:', err);
+  showToast('error', t('error.startup', { error: err?.message ?? String(err) }));
+});
 
 // ## Debug helpers (dev only) ####################################
 // window.__debug = { getCurrentProject };

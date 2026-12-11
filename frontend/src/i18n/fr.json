@@ -1,5 +1,5 @@
 {
-  "error.tauri_api_unavailable": "Tauri API non disponible.",
+  "error.startup": "Erreur au démarrage : {error}",
 
   "menu.file": "Fichier",
   "menu.new_project": "Nouveau projet",

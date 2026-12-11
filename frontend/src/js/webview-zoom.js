@@ -19,8 +19,13 @@ if (isNaN(_factor) || _factor < ZOOM_MIN || _factor > ZOOM_MAX) {
 
 async function _apply() {
     const { invoke } = window.__TAURI__.core;
-    await invoke('set_webview_zoom', { factor: _factor });
-    localStorage.setItem(STORAGE_KEY, String(_factor));
+    try {
+        await invoke('set_webview_zoom', { factor: _factor });
+        localStorage.setItem(STORAGE_KEY, String(_factor));
+    } catch (err) {
+        // Zoom is cosmetic: a webview that cannot zoom must not abort startup.
+        console.warn('WebView zoom unavailable:', err);
+    }
 }
 
 /** Apply the persisted zoom level on startup */
