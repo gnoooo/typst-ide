@@ -182,6 +182,22 @@ export async function flushPendingSave() {
 // webview teardown and may not complete, but it's free to try.
 window.addEventListener('pagehide', () => { flushPendingSave(); });
 
+// Main window: hold the close request until the pending save reaches the disk
+// (pagehide alone cannot await it). A failing flush must not trap the user.
+const _win = window.__TAURI__?.window?.getCurrentWindow?.();
+if (_win?.label === 'main') {
+    _win.onCloseRequested(async (e) => {
+        e.preventDefault();
+        try {
+            if (!(await flushPendingSave())) console.warn('Pending save failed on close; closing anyway.');
+        } catch (err) {
+            console.error('Flush on close failed:', err);
+        } finally {
+            await _win.destroy();
+        }
+    });
+}
+
 /**
  * Path of the persistent scratch draft, written by the autosave while no project is open (restored by readDraft at startup).
  * app-data is already a whitelisted FS root (allowed_roots), so save_file/read_file accept it.
