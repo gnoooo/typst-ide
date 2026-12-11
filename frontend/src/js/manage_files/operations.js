@@ -3,7 +3,7 @@ const { invoke } = window.__TAURI__.core;
 import { t } from '../../i18n/index.js';
 import { openModal, showConfirm, showPrompt } from "../modal.js";
 import { showToast } from "../toast.js";
-import { getCurrentProject, flushPendingSave } from "../project.js";
+import { getCurrentProject, flushPendingSave, withAutosaveHeld } from "../project.js";
 import { renameOpenFiles, closeDeletedFiles } from "../workspace.js";
 import { getEditor } from "../editor.js";
 import { wireGet } from "./wire.js";
@@ -51,11 +51,14 @@ export async function handleMove(relPath, targetDir, container, skipConfirm = fa
   if (!(await flushPendingSave())) return;
 
   try {
-    await invoke("rename_file", {
-      oldPath: `${project.path}/${relPath}`,
-      newPath: `${project.path}/${newRelPath}`,
+    // Typing during the rename must not recreate the old path.
+    await withAutosaveHeld(async () => {
+      await invoke("rename_file", {
+        oldPath: `${project.path}/${relPath}`,
+        newPath: `${project.path}/${newRelPath}`,
+      });
+      renameOpenFiles(buildPathMapping(relPath, newRelPath));
     });
-    renameOpenFiles(buildPathMapping(relPath, newRelPath));
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (targetDir) addExpanded(targetDir);
     showToast("success", t('file.moved', { name: fileName }));
@@ -103,11 +106,14 @@ export async function handleRename(relPath, container) {
   if (!(await flushPendingSave())) return;
 
   try {
-    await invoke("rename_file", {
-      oldPath: `${project.path}/${relPath}`,
-      newPath: `${project.path}/${newRelPath}`,
+    // Typing during the rename must not recreate the old path.
+    await withAutosaveHeld(async () => {
+      await invoke("rename_file", {
+        oldPath: `${project.path}/${relPath}`,
+        newPath: `${project.path}/${newRelPath}`,
+      });
+      renameOpenFiles(buildPathMapping(relPath, newRelPath));
     });
-    renameOpenFiles(buildPathMapping(relPath, newRelPath));
     await invoke("invalidate_file_cache", { path: `${project.path}/${newRelPath}` });
     if (parentDir) addExpanded(parentDir);
     showToast("success", t('file.renamed', { name: newName }));

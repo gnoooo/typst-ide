@@ -29,6 +29,7 @@ import {
     discardPendingSave,
     onSaved,
     withoutAutosave,
+    retargetPendingSave,
 } from './project.js';
 
 /** @type {import('monaco-editor').editor.IStandaloneCodeEditor|null} */
@@ -309,6 +310,7 @@ export async function openFile(relPath) {
  * @param {Record<string, string>} map - old → new project-relative paths
  */
 export function renameOpenFiles(map) {
+    retargetPendingSave(map);
     let changed = false;
     for (const [oldPath, newPath] of Object.entries(map)) {
         const entry = _files.get(oldPath);

@@ -157,11 +157,63 @@ export function scheduleAutosave(contentOrGetter, relPath = null) {
         ? contentOrGetter
         : () => contentOrGetter;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-        const content = _pendingContentGetter?.();
-        _pendingContentGetter = null;
-        if (content != null) flushSave(content, _pendingPath);
-    }, 800);
+    saveTimer = setTimeout(firePendingSave, 800);
+}
+
+/** Debounce end: writes the pending content, unless a rename holds it. */
+function firePendingSave() {
+    if (_holdDepth > 0) {
+        _firedWhileHeld = true;
+        return;
+    }
+    const content = _pendingContentGetter?.();
+    _pendingContentGetter = null;
+    if (content != null) flushSave(content, _pendingPath);
+}
+
+/** Depth of `withAutosaveHeld` calls in progress. */
+let _holdDepth = 0;
+/** The debounce ended while held: the save runs when the hold ends. */
+let _firedWhileHeld = false;
+
+/**
+ * Runs `fn` (a rename or move on disk) with the autosave held back: content
+ * typed meanwhile stays pending instead of being written to the old path
+ * (which would recreate the file the rename just moved). The pending path is
+ * retargeted by `retargetPendingSave`, then the held save runs.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withAutosaveHeld(fn) {
+    _holdDepth++;
+    try {
+        return await fn();
+    } finally {
+        _holdDepth--;
+        if (_holdDepth === 0 && _firedWhileHeld) {
+            _firedWhileHeld = false;
+            if (pendingSave) firePendingSave();
+        }
+    }
+}
+
+/**
+ * Moves the pending autosave along with a rename or move.
+ * @param {Record<string, string>} map - old → new project-relative paths
+ */
+export function retargetPendingSave(map) {
+    if (_pendingPath == null) return;
+    for (const [oldPath, newPath] of Object.entries(map)) {
+        if (_pendingPath === oldPath) {
+            _pendingPath = newPath;
+            return;
+        }
+        if (_pendingPath.startsWith(oldPath + '/')) {
+            _pendingPath = newPath + _pendingPath.slice(oldPath.length);
+            return;
+        }
+    }
 }
 
 /**

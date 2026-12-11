@@ -325,3 +325,38 @@ describe('applyDiskContent (project-wide replace)', () => {
         expect(ws.getOpenPaths()).toEqual(['main.typ']);
     });
 });
+
+describe('rename while typing', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('content typed during a rename is written to the new path, not the old one', async () => {
+        const { project, ws, editor } = await setup();
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        let finishRename;
+        const renamed = project.withAutosaveHeld(async () => {
+            await new Promise((resolve) => { finishRename = resolve; });
+            // The rename reached the disk.
+            disk['chapters/start.typ'] = disk['chapters/intro.typ'];
+            delete disk['chapters/intro.typ'];
+            ws.renameOpenFiles({ 'chapters/intro.typ': 'chapters/start.typ' });
+        });
+        editor.type('typed during the rename');
+        await vi.advanceTimersByTimeAsync(2000); // debounce ends while held
+        expect(saves()).toEqual([]);
+        finishRename();
+        await renamed;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(saves()).toEqual([{ path: '/proj/chapters/start.typ', content: 'typed during the rename' }]);
+        expect('chapters/intro.typ' in disk).toBe(false);
+    });
+
+    it('retargets a pending save inside a renamed folder', async () => {
+        const { project, ws, editor } = await setup();
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        editor.type('pending');
+        ws.renameOpenFiles({ chapters: 'parts', 'chapters/intro.typ': 'parts/intro.typ' });
+        expect(await project.flushPendingSave()).toBe(true);
+        expect(saves()).toEqual([{ path: '/proj/parts/intro.typ', content: 'pending' }]);
+    });
+});
