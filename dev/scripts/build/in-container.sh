@@ -110,7 +110,7 @@ if [ -n "$NATIVE" ]; then
   [ -n "$TARGET" ] && TAURI_ARGS+=(--target "$TARGET")
   (
     cd crates/app
-    tauri "${TAURI_ARGS[@]}"
+    tauri "${TAURI_ARGS[@]}" -- --locked
   )
 
   # Post-process the AppImage so it follows the AppImage conventions.
@@ -130,7 +130,7 @@ if [ "$WINDOWS" = 1 ]; then
   echo "== tauri build (nsis, $WIN_TARGET via cargo-xwin) =="
   (
     cd crates/app
-    tauri build --bundles nsis --runner cargo-xwin --target "$WIN_TARGET"
+    tauri build --bundles nsis --runner cargo-xwin --target "$WIN_TARGET" -- --locked
   )
 fi
 

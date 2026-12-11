@@ -565,9 +565,9 @@ cmd_check() {
 
   echo
   echo
-  echo "== cargo clippy --workspace -- -D warnings =="
+  echo "== cargo clippy --workspace --all-targets --locked -- -D warnings =="
   if command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; then
-    ( cd "$REPO_ROOT" && cargo clippy --workspace -- -D warnings ) && echo "    clippy: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    clippy a échoué"
+    ( cd "$REPO_ROOT" && cargo clippy --workspace --all-targets --locked -- -D warnings ) && echo "    clippy: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    clippy a échoué"
   else
     echo "    ${YELLOW}clippy non installé (rustup component add clippy), vérification ignorée${NC}"
   fi
@@ -577,7 +577,7 @@ cmd_check() {
     echo "    (omis, l'appelant compile le workspace autrement)"
   else
     echo "== cargo check --workspace =="
-    ( cd "$REPO_ROOT" && cargo check --workspace ) && echo "    cargo check: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    cargo check a échoué"
+    ( cd "$REPO_ROOT" && cargo check --workspace --locked ) && echo "    cargo check: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    cargo check a échoué"
   fi
   fi
 
@@ -594,7 +594,7 @@ cmd_test() {
   local cible="${1:-all}"
   case "$cible" in
     rust|all)
-      ( cd "$REPO_ROOT" && cargo test --workspace ) && echo "    tests rust: ${GREEN}OK (tout passe)${NC}" || die_code "$EXIT_SOFTWARE" "    tests rust ont échoué"
+      ( cd "$REPO_ROOT" && cargo test --workspace --locked ) && echo "    tests rust: ${GREEN}OK (tout passe)${NC}" || die_code "$EXIT_SOFTWARE" "    tests rust ont échoué"
       ;;
     front) ;;
     *) die_code "$EXIT_USAGE" "cible inconnue: $cible (rust | front | all)" ;;
@@ -909,7 +909,7 @@ cmd_build() {
     echo "== Rust (release) =="
     local -a rust_target_arg=()
     [ -n "$target" ] && rust_target_arg=(--target "$target")
-    ( cd "$REPO_ROOT" && cargo build --release -p typst-ide-app "${rust_target_arg[@]}" ) \
+    ( cd "$REPO_ROOT" && cargo build --release --locked -p typst-ide-app "${rust_target_arg[@]}" ) \
       && echo "    build Rust: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    le build Rust a échoué"
   fi
 
@@ -929,7 +929,7 @@ cmd_build() {
     [ -n "$target" ] && native_target_arg=(--target "$target")
     echo
     echo "== Tauri (${native_bundles}) =="
-    ( cd "$REPO_ROOT/crates/app" && NO_STRIP=1 "${tauri[@]}" build --bundles "$native_bundles" "${native_target_arg[@]}" ) \
+    ( cd "$REPO_ROOT/crates/app" && NO_STRIP=1 "${tauri[@]}" build --bundles "$native_bundles" "${native_target_arg[@]}" -- --locked ) \
       || die_code "$EXIT_SOFTWARE" "    tauri build a échoué"
 
     if echo ",$native_bundles," | grep -q ',appimage,'; then
@@ -947,7 +947,7 @@ cmd_build() {
     local wt="${target:-$WINDOWS_TARGET}"
     echo
     echo "== Tauri (nsis, $wt) =="
-    ( cd "$REPO_ROOT/crates/app" && NO_STRIP=1 "${tauri[@]}" build --bundles nsis --target "$wt" ) \
+    ( cd "$REPO_ROOT/crates/app" && NO_STRIP=1 "${tauri[@]}" build --bundles nsis --target "$wt" -- --locked ) \
       || die_code "$EXIT_SOFTWARE" "    tauri build (Windows) a échoué"
   fi
 
