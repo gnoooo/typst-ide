@@ -85,7 +85,7 @@ describe('openProjectSearch', () => {
     it('needs an open project', () => {
         project = null;
         expect(openProjectSearch({ onReveal: vi.fn() })).toBeNull();
-        expect(showToast).toHaveBeenCalledWith('search.no_project', 'info');
+        expect(showToast).toHaveBeenCalledWith('info', 'search.no_project');
     });
 
     it('searches the initial query and reveals the chosen hit', async () => {
@@ -141,7 +141,7 @@ describe('replace in project', () => {
             targets: [{ path: 'a.typ' }, { path: 'b.typ' }],
         }]);
         expect(onReplaced).toHaveBeenCalledWith([{ path: 'a.typ', content: 'new a' }]);
-        expect(showToast).toHaveBeenCalledWith('search.replace_done:{"count":3,"files":2}', 'success');
+        expect(showToast).toHaveBeenCalledWith('success', 'search.replace_done:{"count":3,"files":2}');
         // Searched again afterwards.
         expect(invoke.mock.calls.filter(([c]) => c === 'search_in_project')).toHaveLength(2);
     });
@@ -168,6 +168,6 @@ describe('replace in project', () => {
         document.querySelector('.project-search-file .project-search-replace-one').click();
         await tick(); await tick();
         expect(replaceCalls()).toEqual([]);
-        expect(showToast).toHaveBeenCalledWith('search.replace_save_first', 'error');
+        expect(showToast).toHaveBeenCalledWith('error', 'search.replace_save_first');
     });
 });

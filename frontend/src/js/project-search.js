@@ -122,7 +122,7 @@ export function summary(results, query) {
  */
 export function openProjectSearch({ initial = '', onReveal, onReplaced = () => {}, getOpenPaths = () => [] }) {
     if (!getCurrentProject()) {
-        showToast(t('search.no_project'), 'info');
+        showToast('info', t('search.no_project'));
         return null;
     }
     const body = document.createElement('div');
@@ -202,7 +202,7 @@ export function openProjectSearch({ initial = '', onReveal, onReplaced = () => {
         render();
         try {
             if (!(await flushPendingSave())) {
-                showToast(t('search.replace_save_first'), 'error');
+                showToast('error', t('search.replace_save_first'));
                 return;
             }
             const result = await invoke('replace_in_project', {
@@ -227,12 +227,12 @@ export function openProjectSearch({ initial = '', onReveal, onReplaced = () => {
             onReplaced(contents);
             const count = result.files.reduce((n, f) => n + f.count, 0);
             if (result.failed.length) {
-                showToast(t('search.replace_failed', { files: result.failed.map(f => f.path).join(', ') }), 'error');
+                showToast('error', t('search.replace_failed', { files: result.failed.map(f => f.path).join(', ') }));
             }
-            if (count) showToast(t('search.replace_done', { count, files: result.files.length }), 'success');
+            if (count) showToast('success', t('search.replace_done', { count, files: result.files.length }));
         } catch (e) {
             console.warn('[replace] failed', e);
-            showToast(t('search.replace_failed', { files: String(e) }), 'error');
+            showToast('error', t('search.replace_failed', { files: String(e) }));
         } finally {
             replacing = false;
             await run();

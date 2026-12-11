@@ -265,9 +265,9 @@ async function main() {
       const result = await invoke("export_images", { ...getExportSources(), format });
       if (!result) return; // dialog cancelled
       const key = result.count === 1 ? "export.image_done" : "export.images_done";
-      showToast(t(key, { count: result.count, first: result.first }), "success");
+      showToast("success", t(key, { count: result.count, first: result.first }));
     } catch (e) {
-      showToast(t("export.images_failed", { error: String(e) }), "error");
+      showToast("error", t("export.images_failed", { error: String(e) }));
     }
   }
 
