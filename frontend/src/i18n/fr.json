@@ -10,6 +10,7 @@
   "menu.redo": "Rétablir",
   "menu.search": "Chercher",
   "menu.replace": "Remplacer",
+  "menu.outline": "Plan du document",
   "menu.goto_line": "Aller à la ligne",
   "menu.comment_line": "Commenter la ligne",
   "menu.open_notepad": "Ouvrir le bloc-note",

@@ -26,6 +26,7 @@ import { unsavedBtnUpdate, openProjectBtnUpdate, createNewProject, openProject, 
 import { openModal, showPrompt } from "./modal.js";
 import { showToast } from "./toast.js";
 import { initWordCount } from "./word-count.js";
+import { registerOutline, openOutline, addOutlineAction } from "./outline.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
 import { openHistory } from "./history.js";
@@ -247,6 +248,8 @@ async function main() {
   });
 
   initWordCount(editor);
+  registerOutline();
+  addOutlineAction(editor, t('menu.outline'));
   notifySaveIndicator(false);
 
   // ## Shortcuts ##################################################
@@ -273,6 +276,7 @@ async function main() {
   bindMenuAction("action-search", () => editor.getAction("actions.find")?.run());
   bindMenuAction("action-replace", () =>editor.getAction("editor.action.startFindReplaceAction")?.run());
   bindMenuAction("action-goto", () => editor.getAction("editor.action.gotoLine")?.run());
+  bindMenuAction("action-outline", () => openOutline(editor));
   bindMenuAction("action-comment", () => editor.getAction("editor.action.commentLine")?.run());
 
   bindMenuAction("manage-bibliography", () => openBibliography());

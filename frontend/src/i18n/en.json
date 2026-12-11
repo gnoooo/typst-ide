@@ -10,6 +10,7 @@
   "menu.redo": "Redo",
   "menu.search": "Search",
   "menu.replace": "Replace",
+  "menu.outline": "Document outline",
   "menu.goto_line": "Go to line",
   "menu.comment_line": "Comment line",
   "menu.open_notepad": "Open notepad",
