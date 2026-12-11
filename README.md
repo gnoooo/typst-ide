@@ -35,7 +35,7 @@ compatible with the Typst CLI and Typst.app.
 - **Writing helpers**: Typst autocompletion and documentation on hover, a document outline, search and replace across the project, spell checking in French and English, bold/italic/underline shortcuts, table, grid, rectangle and figure builders, a bibliography manager, and a project file manager.
 - **Packages and exports**: browse the Typst Universe packages and insert their import, export to PDF or to one SVG or PNG image per page.
 - **Notepad and markers**: reusable snippets per project or global, and `// TODO:`-style markers collected in a marker book.
-- **Make it yours**: JSON themes with light and dark variants, editor font, English and French interface, exportable configuration.
+- **Make it yours**: JSON themes with light and dark variants (Catppuccin, Dracula, Gruvbox, Kanagawa, Nord, Solarized and Tokyo Night included), editor font, English and French interface, exportable configuration.
 - **Native packages**: Flatpak on Flathub, AppImage, `.deb`, `.rpm`, an Arch `PKGBUILD`, and a Windows installer and portable executable, all built in CI.
 
 ## Quick start

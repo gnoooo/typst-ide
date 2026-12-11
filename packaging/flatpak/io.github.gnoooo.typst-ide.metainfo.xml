@@ -36,7 +36,7 @@
       <li>Markers (TODO, FIXME, …) highlighted in the editor, with a marker book</li>
       <li>Global and per-project notes, templates, history</li>
       <li>PDF export, SVG or PNG export of each page, bibliography helpers, configuration import/export</li>
-      <li>JSON themes with light and dark variants</li>
+      <li>JSON themes with light and dark variants, including Catppuccin, Dracula, Gruvbox, Kanagawa, Nord, Solarized and Tokyo Night</li>
     </ul>
   </description>
 

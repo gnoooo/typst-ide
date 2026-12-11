@@ -41,6 +41,13 @@ DATA = [
     ("Libertinus Serif font (Caleb Maclennan, Philipp H. Poll, Khaled Hosny)", "OFL-1.1",
      "https://github.com/alerque/libertinus"),
     ("Material Symbols icons (Google)", "Apache-2.0", "https://github.com/google/material-design-icons"),
+    ("Catppuccin palette (Catppuccin Org)", "MIT", "https://github.com/catppuccin/catppuccin"),
+    ("Dracula palette (Dracula Theme)", "MIT", "https://github.com/dracula/dracula-theme"),
+    ("Gruvbox palette (Pavel Pertsev)", "MIT", "https://github.com/morhetz/gruvbox"),
+    ("Kanagawa palette (Tommaso Laurenzi)", "MIT", "https://github.com/rebelot/kanagawa.nvim"),
+    ("Nord palette (Sven Greb)", "MIT", "https://github.com/nordtheme/nord"),
+    ("Solarized palette (Ethan Schoonover)", "MIT", "https://github.com/altercation/solarized"),
+    ("Tokyo Night palette (Folke Lemaitre)", "Apache-2.0", "https://github.com/folke/tokyonight.nvim"),
 ]
 
 
