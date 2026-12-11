@@ -1,5 +1,4 @@
 {
-  "app.name": "Typst IDE",
   "error.tauri_api_unavailable": "Tauri API non disponible.",
 
   "menu.file": "Fichier",
@@ -60,11 +59,11 @@
   "toolbar.external_preview": "Preview dans un autre onglet",
 
   "preview.title": "Aperçu",
-  "preview.fit": "Ajuster à la largeur",
   "preview.zoom_in": "Agrandir l'aperçu",
   "preview.zoom_out": "Réduire l'aperçu",
   "preview.embed": "Réintégrer dans la fenêtre principale",
 
+  "diagnostic.hint": "Indice : {hints}",
   "filesync.resolve_first": "Résolvez d'abord la modification externe : gardez votre version ou rechargez depuis le disque.",
   "filesync.save_title": "Sauvegarder ma version (écrase les changements externes)",
   "filesync.reload_title": "Recharger depuis le disque (récupère les changements externes)",
@@ -91,7 +90,6 @@
   "shortcut.compile": "Compiler",
   "shortcut.insert_comment": "Ajouter un marqueur",
   "shortcut.open_comment_book": "Carnet de marqueurs",
-  "shortcut.toggle_console": "Basculer la console",
   "shortcut.zoom_in": "Agrandir",
   "shortcut.zoom_out": "Rétrécir",
   "shortcut.zoom_reset": "Taille normale",
@@ -113,7 +111,6 @@
   "modal.choose_folder": "Choisir un dossier",
   "modal.move": "Déplacer",
   "modal.replace": "Remplacer",
-  "modal.create": "Créer",
   "modal.select_path": "Veuillez choisir le chemin du projet",
   "modal.no_path_selected": "Aucun chemin sélectionné",
 
@@ -203,7 +200,6 @@
   "project.open_error": "Erreur lors de l'ouverture : {error}",
   "project.open_error_path": "Erreur lors de l'ouverture de \"{path}\" : {error}",
   "project.save_error": "Erreur de sauvegarde : {error}",
-  "project.pdf_error": "Erreur lors de l'export PDF : {error}",
   "project.pdf_exported": "PDF exporté : {path}",
   "project.pdf_export_error": "Erreur lors de l'export PDF : {error}",
 
@@ -227,7 +223,6 @@
   "structures.insert_grid": "Insérer une grille",
   "structures.insert_rect": "Insérer un rectangle",
   "structures.insert_figure": "Image avec légende",
-  "structures.not_implemented": "Non implémenté",
 
   "file.title": "Fichiers du projet",
   "file.search": "Rechercher un fichier…",
@@ -304,7 +299,6 @@
   "bib.delete_error": "Erreur lors de la suppression : {error}",
   "bib.no_project": "Vous devez ouvrir un projet pour gérer les bibliographies.",
 
-  "source.title": "Sources",
   "source.add_title": "Ajout d'une source",
   "source.select_type_title": "Choix du type de source",
   "source.select_type_label": "Type de la source (norme CSL)",
@@ -326,7 +320,6 @@
   "source.delete_value_error": "Erreur lors de la suppression du champ : {error}",
 
   "template.menu": "Gérer les modèles",
-  "template.menu_short": "Modèles",
   "template.title": "Modèles",
   "template.search_placeholder": "Rechercher un modèle",
   "template.no_results": "Aucun résultat.",
@@ -382,7 +375,7 @@
   "toast.image_paste_error": "Erreur collage image: {error}",
   "toast.image_import_error": "Erreur d'import d'image : {error}",
   "toast.image_path_required": "Veuillez renseigner un chemin d'image.",
-  "toast.compile_success": "Compilation successful",
+  "toast.compile_success": "Compilation réussie",
   "toast.tutorial_open_error": "Impossible d'ouvrir le tutoriel : {error}",
 
   "config.export_ok": "Configuration exportée vers {path}",

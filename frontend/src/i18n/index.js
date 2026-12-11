@@ -9,7 +9,9 @@ export function t(key, params = {}) {
   if (val === undefined) val = key
   if (params && Object.keys(params).length > 0) {
     Object.entries(params).forEach(([k, v]) => {
-      val = val.replaceAll(`{${k}}`, v)
+      // split/join, not replaceAll: a string replacement would interpret
+      // `$&`, `$'`... inside the value (paths and error messages may hold `$`).
+      val = val.split(`{${k}}`).join(String(v))
     })
   }
   return val

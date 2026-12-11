@@ -409,7 +409,7 @@ function toMarker(d) {
             ? monaco.MarkerSeverity.Error
             : monaco.MarkerSeverity.Warning,
         message: d.hints?.length
-            ? `${d.message}\nHint: ${d.hints.join('\n')}`
+            ? `${d.message}\n${t('diagnostic.hint', { hints: d.hints.join('\n') })}`
             : d.message,
         startLineNumber: d.line ?? 1,
         startColumn: d.column ?? 1,
