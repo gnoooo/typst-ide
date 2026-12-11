@@ -449,11 +449,11 @@
                     <button class="tool-btn" id="external-preview-btn" data-i18n-title="toolbar.external_preview">
                         <span class="material-symbols-outlined" style="font-size: 19px">picture_in_picture</span>
                     </button>
-                    <button class="tool-btn" id="compile-btn">
+                    <button class="tool-btn" id="compile-btn" data-i18n-title="toolbar.compile">
                         <span class="material-symbols-outlined" style="font-size: 19px">terminal</span>
                     </button>
                     <!--<button class="tool-btn" id="save-btn" data-i18n="toolbar.save">Save</button>-->
-                    <button class="tool-btn" id="save-btn">
+                    <button class="tool-btn" id="save-btn" data-i18n-title="toolbar.export_pdf">
                         <span class="material-symbols-outlined" style="font-size: 19px">save</span>
                     </button>
                 </div>
@@ -465,7 +465,7 @@
                     <span data-i18n="console.title">Console de compilation</span>
                     <button id="close-console" data-i18n-title="console.close" title="Fermer">&#x2715;</button>
                 </div>
-                <div id="console-content" class="console-content"></div>
+                <div id="console-content" class="console-content" role="log"></div>
             </div>
 
             <!-- ## Main split ########################################### -->
@@ -474,7 +474,7 @@
                     <div id="typst-editor" class="editor-container"></div>
                 </div>
 
-                <div class="resize-handle" id="resize-handle"></div>
+                <div class="resize-handle" id="resize-handle" tabindex="0" role="separator" aria-orientation="vertical" data-i18n-title="layout.resize_panes"></div>
 
                 <div class="pane preview-pane" id="preview-pane">
                     <!-- <div id="preview-container"> -->
@@ -498,7 +498,7 @@
         </div>
 
         <!-- Toast container -->
-        <div id="toast-container" class="toast-container"></div>
+        <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
         <script type="module" src="./js/main.js"></script>
     </body>
 </html>

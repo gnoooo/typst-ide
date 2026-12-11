@@ -43,6 +43,9 @@
 
   "toolbar.compile": "Compile",
   "toolbar.save": "Save",
+  "toolbar.export_pdf": "Export to PDF (Ctrl+S)",
+  "layout.resize_panes": "Resize the editor and preview (arrow keys)",
+  "modal.close": "Close",
   "toolbar.unsaved": "Unsaved",
   "toolbar.saved": "Saved",
   "toolbar.new_project": "New project",

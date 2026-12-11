@@ -63,7 +63,12 @@ function applyI18nToEl(el) {
   const titleKey = el.getAttribute('data-i18n-title')
   if (titleKey) {
     const translated = t(titleKey)
-    if (translated !== titleKey) el.title = translated
+    if (translated !== titleKey) {
+      el.title = translated
+      // Icon-only buttons: the icon ligature text ("terminal", "save") would
+      // otherwise be read as their name.
+      el.setAttribute('aria-label', translated)
+    }
   }
 }
 
