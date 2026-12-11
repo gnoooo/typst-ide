@@ -132,6 +132,94 @@ fn page_image_path(chosen: &std::path::Path, index: usize, count: usize) -> std:
     chosen.with_file_name(format!("{stem}-{:0width$}.{ext}", index + 1))
 }
 
+/// Files an image export of `count` pages to `chosen` would put at risk:
+/// the page files that already exist (except `chosen` itself when the save
+/// dialog already asked about it), and the numbered files of a previous,
+/// longer export that will stay next to the new ones.
+fn files_at_risk(
+    chosen: &std::path::Path,
+    confirmed: bool,
+    count: usize,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let existing = (0..count)
+        .map(|index| page_image_path(chosen, index, count))
+        .filter(|path| !(confirmed && path == chosen) && path.exists())
+        .collect();
+    let mut stale = Vec::new();
+    if count > 1
+        && let (Some(dir), Some(stem), Some(ext)) = (
+            chosen.parent(),
+            chosen.file_stem().and_then(|s| s.to_str()),
+            chosen.extension().and_then(|e| e.to_str()),
+        )
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let number = name
+                .strip_prefix(stem)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .and_then(|rest| rest.rsplit_once('.'))
+                .filter(|(_, e)| e.eq_ignore_ascii_case(ext))
+                .and_then(|(n, _)| n.parse::<usize>().ok());
+            if number.is_some_and(|n| n > count) {
+                stale.push(entry.path());
+            }
+        }
+        stale.sort();
+    }
+    (existing, stale)
+}
+
+/// Names of `paths`, at most a few, for a dialog.
+fn file_list(paths: &[std::path::PathBuf]) -> String {
+    const SHOWN: usize = 5;
+    let mut names: Vec<String> = paths
+        .iter()
+        .take(SHOWN)
+        .map(|p| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    if paths.len() > SHOWN {
+        names.push(i18n::tf(
+            "backend.export.images_more",
+            &[("count", &(paths.len() - SHOWN).to_string())],
+        ));
+    }
+    names.join(", ")
+}
+
+/// Asks before replacing existing page files (and says which files of a
+/// previous export stay). True to go on.
+fn confirm_overwrite(existing: &[std::path::PathBuf], stale: &[std::path::PathBuf]) -> bool {
+    let mut parts = Vec::new();
+    if !existing.is_empty() {
+        parts.push(i18n::tf(
+            "backend.export.images_overwrite",
+            &[("files", &file_list(existing))],
+        ));
+    }
+    if !stale.is_empty() {
+        parts.push(i18n::tf(
+            "backend.export.images_stale",
+            &[("files", &file_list(stale))],
+        ));
+    }
+    parts.push(i18n::t("backend.export.images_continue"));
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(i18n::t("backend.export.save_images_title"))
+        .set_description(parts.join("\n\n"))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        == rfd::MessageDialogResult::Ok
+}
+
 /// Exports every page as an image (`format`: `svg` or `png`, see
 /// `ImageFormat`). The destination is chosen in a native dialog opened here:
 /// like `export_pdf`, the frontend cannot choose where files are written.
@@ -156,10 +244,11 @@ pub async fn export_images<R: Runtime + 'static>(
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let chosen = if picked
+    // The dialog itself asked before replacing `picked`.
+    let confirmed = picked
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-    {
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let chosen = if confirmed {
         picked
     } else {
         let mut name = picked.into_os_string();
@@ -173,6 +262,10 @@ pub async fn export_images<R: Runtime + 'static>(
         let images = catch_panic(|| compile_to_images(root.as_deref(), sources, format))
             .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
         let count = images.len();
+        let (existing, stale) = files_at_risk(&chosen, confirmed, count);
+        if !(existing.is_empty() && stale.is_empty()) && !confirm_overwrite(&existing, &stale) {
+            return Ok(None);
+        }
         for (index, bytes) in images.iter().enumerate() {
             typst_ide_core::fs::write_atomic(page_image_path(&chosen, index, count), bytes)
                 .map_err(|e| e.to_string())?;
@@ -190,8 +283,36 @@ pub async fn export_images<R: Runtime + 'static>(
 
 #[cfg(test)]
 mod image_tests {
-    use super::page_image_path;
+    use super::{files_at_risk, page_image_path};
     use std::path::Path;
+
+    #[test]
+    fn existing_and_stale_page_files_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("report.png");
+        for name in [
+            "report-1.png",
+            "report-4.PNG",
+            "report-5.png",
+            "report-x.png",
+            "other-9.png",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let (existing, stale) = files_at_risk(&chosen, true, 3);
+        assert_eq!(existing, [dir.path().join("report-1.png")]);
+        assert_eq!(
+            stale,
+            [
+                dir.path().join("report-4.PNG"),
+                dir.path().join("report-5.png")
+            ]
+        );
+        // A single page writes `chosen`: the dialog already asked about it.
+        std::fs::write(&chosen, "").unwrap();
+        assert_eq!(files_at_risk(&chosen, true, 1), (vec![], vec![]));
+        assert_eq!(files_at_risk(&chosen, false, 1).0, [chosen]);
+    }
 
     #[test]
     fn pages_get_numbered_names_sorting_in_order() {

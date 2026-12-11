@@ -498,6 +498,10 @@
   "backend.dialog.no_folder_selected": "Aucun dossier sélectionné.",
 
   "backend.export.save_images_title": "Exporter les pages en images",
+  "backend.export.images_overwrite": "Ces fichiers existent déjà et seront remplacés : {files}.",
+  "backend.export.images_stale": "Ces fichiers d'un export précédent dépassent le nombre de pages de ce document et resteront en place : {files}.",
+  "backend.export.images_continue": "Exporter quand même ?",
+  "backend.export.images_more": "et {count} autres",
   "menu.export_svg": "Exporter les pages en SVG...",
   "menu.export_png": "Exporter les pages en PNG...",
   "export.images_done": "{count} pages exportées : {first}",
