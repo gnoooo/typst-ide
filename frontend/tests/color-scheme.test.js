@@ -14,6 +14,7 @@ import {
   initColorScheme,
   loadActiveTheme,
   parseColorScheme,
+  upgradeDefaultTheme,
   watchActiveTheme,
 } from '../src/js/color-scheme.js';
 
@@ -301,3 +302,49 @@ function fakeComputed(theme) {
   keys.forEach((key, i) => { decl[i] = key; });
   return decl;
 }
+
+describe('default theme upgrade', () => {
+  const OLD_DARK = {"--bg": "#27374D", "--bg-panel": "#32445A", "--bg-navbar": "#3D5268", "--bg-input": "#32445A", "--bg-hover": "#3D5268", "--bg-dropdown": "#32445A", "--bg-console": "#1F2C3D", "--border": "#526D82", "--text": "#DDE6ED", "--text-muted": "#9DB2BF", "--text-navbar": "#DDE6ED", "--accent": "#526D82", "--accent-hover": "#657E91", "--btn-tool": "#526D82", "--btn-tool-hover": "#657E91", "--btn-tool-text": "#DDE6ED", "--btn-primary-text": "#DDE6ED", "--error-bg": "#3c1f1f", "--error-text": "#f48771", "--success-text": "#89d185", "--warning-text": "#cca700", "--resize-handle": "#526D82", "--resize-hover": "#9DB2BF", "--scrollbar": "#32445A", "--scrollbar-thumb": "#526D82", "--color-link-text": "#27374D"};
+  function setup(file) {
+    let saved = null;
+    globalThis.getComputedStyle = () => ({
+      length: 2, 0: '--bg', 1: '--text',
+      getPropertyValue: (k) => (k === '--bg' ? '#1c1d20' : k === '--text' ? '#d8dadf' : ''),
+    });
+    globalThis.window.__TAURI__ = {
+      core: {
+        invoke: async (cmd, args) => {
+          if (cmd === 'read_theme') return file;
+          if (cmd === 'write_theme') saved = args;
+          return null;
+        },
+      },
+    };
+    return () => saved;
+  }
+
+  it('replaces the previous dark palette when it was not edited', async () => {
+    const light = { '--bg': '#f3f3f3' };
+    const saved = setup(withFormat({ name: 'Default', light, dark: { ...OLD_DARK, '--tok-string': '#ce9178' } }));
+    expect(await upgradeDefaultTheme()).toBe(true);
+    const doc = JSON.parse(saved().payload);
+    expect(saved().file).toBe(DEFAULT_THEME_FILE);
+    expect(doc.dark['--bg']).toBe('#1c1d20');
+    expect(doc.dark['--text']).toBe('#d8dadf');
+    expect(doc.dark['--tok-string']).toBe('#ce9178');
+    expect(doc.light).toEqual(light);
+  });
+
+  it('leaves an edited or already new file alone', async () => {
+    let saved = setup(withFormat({ dark: { ...OLD_DARK, '--bg': '#000000' } }));
+    expect(await upgradeDefaultTheme()).toBe(false);
+    expect(saved()).toBeNull();
+    saved = setup(withFormat({ dark: { '--bg': '#1c1d20' } }));
+    expect(await upgradeDefaultTheme()).toBe(false);
+    saved = setup('not json');
+    expect(await upgradeDefaultTheme()).toBe(false);
+    saved = setup(null);
+    expect(await upgradeDefaultTheme()).toBe(false);
+    expect(saved()).toBeNull();
+  });
+});

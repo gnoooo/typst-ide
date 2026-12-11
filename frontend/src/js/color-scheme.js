@@ -266,6 +266,72 @@ export async function ensureDefaultTheme() {
     }
 }
 
+/**
+ * The dark palette shipped until 1.10 (slate blue). default.json is written
+ * once, at the first launch, so it still holds these values: see
+ * upgradeDefaultTheme.
+ */
+const PREVIOUS_DEFAULT_DARK = {
+    '--bg': '#27374D',
+    '--bg-panel': '#32445A',
+    '--bg-navbar': '#3D5268',
+    '--bg-input': '#32445A',
+    '--bg-hover': '#3D5268',
+    '--bg-dropdown': '#32445A',
+    '--bg-console': '#1F2C3D',
+    '--border': '#526D82',
+    '--text': '#DDE6ED',
+    '--text-muted': '#9DB2BF',
+    '--text-navbar': '#DDE6ED',
+    '--accent': '#526D82',
+    '--accent-hover': '#657E91',
+    '--btn-tool': '#526D82',
+    '--btn-tool-hover': '#657E91',
+    '--btn-tool-text': '#DDE6ED',
+    '--btn-primary-text': '#DDE6ED',
+    '--error-bg': '#3c1f1f',
+    '--error-text': '#f48771',
+    '--success-text': '#89d185',
+    '--warning-text': '#cca700',
+    '--resize-handle': '#526D82',
+    '--resize-hover': '#9DB2BF',
+    '--scrollbar': '#32445A',
+    '--scrollbar-thumb': '#526D82',
+    '--color-link-text': '#27374D',
+};
+
+/**
+ * Replaces the previous dark palette in default.json by the current one, only
+ * when none of its changed colors was edited (a customized file is left as
+ * it is). The light palette and every other entry are kept.
+ */
+export async function upgradeDefaultTheme() {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) return false;
+    const raw = await invoke('read_theme', { file: DEFAULT_THEME_FILE });
+    if (typeof raw !== 'string') return false;
+    let doc;
+    try {
+        doc = JSON.parse(raw);
+    } catch (_) {
+        return false;
+    }
+    const dark = doc?.dark;
+    if (!dark || typeof dark !== 'object') return false;
+    const untouched = Object.entries(PREVIOUS_DEFAULT_DARK).every(
+        ([key, value]) => typeof dark[key] === 'string' && dark[key].toLowerCase() === value.toLowerCase(),
+    );
+    if (!untouched) return false;
+
+    const current = JSON.parse(dumpColorScheme() ?? 'null')?.dark;
+    if (!current) return false;
+    for (const key of Object.keys(PREVIOUS_DEFAULT_DARK)) {
+        if (current[key]) dark[key] = current[key];
+    }
+    await invoke('write_theme', { file: DEFAULT_THEME_FILE, payload: JSON.stringify(doc, null, 2) + '\n' });
+    return true;
+}
+
 /** Load the active theme, falling back to default.json then the built-in UI. */
 export async function loadActiveTheme({ createDefault = false } = {}) {
     const invoke = window.__TAURI__?.core?.invoke;
@@ -420,6 +486,7 @@ export async function openThemesFolder() {
  */
 export async function initColorScheme({ createDefault = false } = {}) {
     try {
+        await upgradeDefaultTheme();
         await loadActiveTheme({ createDefault });
     } catch (_) {
         // Cosmetic feature: ignore any failure.

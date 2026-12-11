@@ -335,7 +335,7 @@ function defineTheme(themeName, base) {
         .map(([token, c]) => ({ token, foreground: c[baseDarkName(base)] }));
 
     const colors = base === 'vs-dark'
-        ? { 'editor.background': '#27374D' }
+        ? { 'editor.background': '#25262a' }
         : {};
 
     monaco.editor.defineTheme(themeName, {

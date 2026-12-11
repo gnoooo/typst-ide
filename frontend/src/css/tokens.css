@@ -2,37 +2,40 @@
    1. CSS Custom Properties (Design Tokens)
    ################################################################# */
 :root {
+    /*  Dark palette (the default). Neutral graphite, with the slate blue of
+        the light palette as accent.  */
+
     /*  Surfaces  */
-    --bg: #27374D;
-    --bg-panel: #32445A;
-    --bg-navbar: #3D5268;
-    --bg-input: #32445A;
-    --bg-hover: #3D5268;
-    --bg-dropdown: #32445A;
-    --bg-console: #1F2C3D;
+    --bg: #1c1d20;
+    --bg-panel: #25262a;
+    --bg-navbar: transparent;
+    --bg-input: #2b2d31;
+    --bg-hover: #34363b;
+    --bg-dropdown: #2b2d31;
+    --bg-console: #1f2023;
     --bg-status: #526D82;
 
     /*  Borders  */
-    --border: #526D82;
+    --border: #3a3c41;
 
     /*  Text  */
-    --text: #DDE6ED;
-    --text-muted: #9DB2BF;
-    --text-navbar: #DDE6ED;
+    --text: #d8dadf;
+    --text-muted: #9a9ea6;
+    --text-navbar: #d8dadf;
 
     /*  Accent / Buttons  */
-    --accent: #526D82;
-    --accent-hover: #657E91;
-    --btn-tool: #526D82;
-    --btn-tool-hover: #657E91;
-    --btn-tool-text: #DDE6ED;
-    --btn-primary-text: #DDE6ED;
+    --accent: #33353a;
+    --accent-hover: #3d3f45;
+    --btn-tool: #2b2d31;
+    --btn-tool-hover: #36383d;
+    --btn-tool-text: #d8dadf;
+    --btn-primary-text: #e6e8ec;
 
     /*  Semantic  */
-    --error-bg: #3c1f1f;
-    --error-text: #f48771;
-    --success-text: #89d185;
-    --warning-text: #cca700;
+    --error-bg: #3a1f21;
+    --error-text: #f28b82;
+    --success-text: #81c995;
+    --warning-text: #e2b340;
     --info-text: #9DB2BF;
 
     /*  Toast backgrounds  */
@@ -43,12 +46,12 @@
     --toast-info: #1e344d;
 
     /*  Resize handle  */
-    --resize-handle: #526D82;
-    --resize-hover: #9DB2BF;
+    --resize-handle: #3a3c41;
+    --resize-hover: #7d97ab;
 
     /*  Scrollbar  */
-    --scrollbar: #32445A;
-    --scrollbar-thumb: #526D82;
+    --scrollbar: #25262a;
+    --scrollbar-thumb: #45484e;
 
     /*  Unsaved-blink animation  */
     --bg-unsaved-blink: #8ce0ff;
@@ -60,7 +63,7 @@
 
     /*  Link color  */
     --color-link: #9DB2BF;
-    --color-link-text: #27374D;
+    --color-link-text: #1c1d20;
 
     /*  Tutorial syntax tokens  */
     --tok-comment: #6a9955;
