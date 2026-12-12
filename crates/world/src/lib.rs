@@ -291,7 +291,7 @@ impl ProjectWorld {
 
     /// Call after each compilation of the document (not after a completion or
     /// a tooltip, which also load the sources): drops the cached files none
-    /// of the last [`MAX_UNUSED_COMPILES`] compilations asked for, e.g. an
+    /// of the last `MAX_UNUSED_COMPILES` compilations asked for, e.g. an
     /// image removed from the document, so the cache does not grow for as
     /// long as the project stays open.
     ///

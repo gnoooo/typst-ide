@@ -68,7 +68,7 @@ fn normalize_project_path(path: &str) -> PathBuf {
 
 /// Hash of the project path, used as the project id of notes and history.
 ///
-/// The path is normalized textually first (see [`normalize_project_path`]) so
+/// The path is normalized textually first (see `normalize_project_path`) so
 /// the same folder keeps the same id whatever separator spelling the frontend
 /// sent, and whether or not the folder currently exists. The result stays a
 /// 64-character hex SHA-256.
