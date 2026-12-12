@@ -23,6 +23,13 @@ crates/typst-as-library/examples/web/dist/
 .DS_Store
 Thumbs.db
 
+# Documentation interne
+docs/typst-highlight-veille.md
+docs/windows-build.md
+docs/flatpak.md
+docs/audit-*.md
+docs/appimage.md
+
 # Env local
 .env
 .env.local
