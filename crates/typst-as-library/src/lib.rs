@@ -9,10 +9,10 @@ use typst::diag::{eco_format, FileError, FileResult, PackageError, PackageResult
 use typst::foundations::{Bytes, Datetime};
 use typst::syntax::package::{PackageSpec, PackageVersion};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt};
-use typst_kit::fonts::FontStore;
+use typst_kit::fonts::{FontPath, FontStore};
 
 /// Cached font search result, computed once at first compilation, reused afterwards.
 /// On Linux with many system fonts, this scan can take hundreds of milliseconds.
@@ -96,8 +96,8 @@ pub struct TypstWrapperWorld {
     /// The standard library.
     library: LazyHash<Library>,
 
-    /// Font store (book + lazy-loaded font data).
-    font_store: Arc<FontStore>,
+    /// System and embedded fonts, plus the fonts of the project folder.
+    fonts: Fonts,
 
     /// Map of all known files.
     files: Arc<Mutex<HashMap<FileId, FileEntry>>>,
@@ -138,7 +138,7 @@ impl TypstWrapperWorld {
         Self {
             library: LazyHash::new(Library::default()),
             root,
-            font_store: font_store.clone(),
+            fonts: Fonts::new(font_store),
             source: Source::detached(source),
             overlay: None,
             now: local_now(),
@@ -162,6 +162,33 @@ impl TypstWrapperWorld {
     /// again (once each) the next time Typst asks for them.
     pub fn begin_compile(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.evict_unused_files();
+        if self.fonts.project_dirty {
+            self.fonts.load_project(&self.root);
+        }
+    }
+
+    /// Drops the cached files no compilation asked for in the last
+    /// [`MAX_UNUSED_COMPILES`] ones, e.g. an image removed from the document,
+    /// so the cache does not grow for as long as the project stays open.
+    ///
+    /// A file the document still uses is asked for by every compilation (comemo
+    /// checks its memoized results against the world), so it keeps its entry.
+    fn evict_unused_files(&mut self) {
+        let generation = self.generation;
+        self.files
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, entry| generation.wrapping_sub(entry.checked) <= MAX_UNUSED_COMPILES);
+    }
+
+    /// Makes the font files of the project folder (`.ttf`, `.otf`, `.ttc`,
+    /// `.otc`, see [`scan_project_fonts`]) available to the document, before
+    /// the system fonts. They are scanned at the next compilation, and again
+    /// after [`Self::reset_files`] or a [`Self::reset_file`] of a font file.
+    pub fn load_project_fonts(&mut self) {
+        self.fonts.project_enabled = true;
+        self.fonts.project_dirty = true;
     }
 
     /// Replaces the main source content, keeping all other state (file cache, fonts, etc.).
@@ -222,11 +249,15 @@ impl TypstWrapperWorld {
     /// Call this when the project root changes or when files on disk may have changed.
     pub fn reset_files(&mut self) {
         *self.files.lock().unwrap_or_else(|p| p.into_inner()) = HashMap::new();
+        self.fonts.project_dirty = self.fonts.project_enabled;
     }
 
     /// Removes a single project file from the cache so the next access re-reads
     /// it from disk. Paths outside the project root are ignored.
     pub fn reset_file(&mut self, path: &Path) {
+        if is_font_file(path) {
+            self.fonts.project_dirty = self.fonts.project_enabled;
+        }
         let Ok(vpath) = VirtualPath::virtualize(&self.root, path) else {
             return;
         };
@@ -273,6 +304,10 @@ struct FileEntry {
     /// Generation in which the entry was last validated against the disk.
     checked: u64,
 }
+
+/// A cached file unused for more compilations than this is dropped (see
+/// [`TypstWrapperWorld::evict_unused_files`]).
+const MAX_UNUSED_COMPILES: u64 = 30;
 
 /// Files up to this size (64 KB, every realistic `.typ` source and small
 /// assets) are hashed in full, so a same-length edit in the middle with an
@@ -579,23 +614,12 @@ impl TypstWrapperWorld {
             package.namespace, package.name, package.version,
         );
 
-        let response = retry(|| {
-            let response = self
-                .http
-                .get(&url)
-                .call()
-                .map_err(|error| eco_format!("{error}"))?;
-
-            let status = response.status();
-            if !http_successful(status.into()) {
-                return Err(eco_format!(
-                    "response returned unsuccessful status code {status}",
-                ));
-            }
-
-            Ok(response)
-        })
-        .map_err(|error| PackageError::NetworkFailed(Some(error)))?;
+        let response =
+            retry(|| self.http.get(&url).call(), is_transient).map_err(|error| match error {
+                // Typst Universe has no such package or version.
+                ureq::Error::StatusCode(404) => PackageError::NotFound(package.clone()),
+                error => PackageError::NetworkFailed(Some(eco_format!("{error}"))),
+            })?;
 
         let raw_archive = decode_package_archive(
             response.into_body().into_reader(),
@@ -679,7 +703,7 @@ impl typst::World for TypstWrapperWorld {
 
     /// Metadata about all known Books.
     fn book(&self) -> &LazyHash<FontBook> {
-        self.font_store.book()
+        self.fonts.book()
     }
 
     /// Accessing the main source file.
@@ -713,7 +737,7 @@ impl typst::World for TypstWrapperWorld {
 
     /// Accessing a specified font per index of font book.
     fn font(&self, id: usize) -> Option<Font> {
-        self.font_store.font(id)
+        self.fonts.font(id)
     }
 
     /// Get the current date.
@@ -751,11 +775,166 @@ fn today_at(
     )
 }
 
-fn retry<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
-    if let Ok(ok) = f() {
-        Ok(ok)
-    } else {
-        f()
+/// Fonts of a world: the project's own font files first, so that they win
+/// over a system font of the same family, then the shared system and embedded
+/// fonts. Indices of the combined book follow that order.
+struct Fonts {
+    shared: Arc<FontStore>,
+    project: FontStore,
+    /// Project fonts followed by the shared ones. `None` while the project
+    /// has no font, the shared book being served as it is.
+    book: Option<LazyHash<FontBook>>,
+    /// [`TypstWrapperWorld::load_project_fonts`] was called.
+    project_enabled: bool,
+    /// The project folder must be scanned again before the next compilation.
+    project_dirty: bool,
+}
+
+impl Fonts {
+    fn new(shared: Arc<FontStore>) -> Self {
+        Self {
+            shared,
+            project: FontStore::new(),
+            book: None,
+            project_enabled: false,
+            project_dirty: false,
+        }
+    }
+
+    fn load_project(&mut self, root: &Path) {
+        self.project_dirty = false;
+        let mut project = FontStore::new();
+        project.extend(scan_project_fonts(root));
+        self.book = (project_len(&project) > 0).then(|| {
+            let mut book = FontBook::new();
+            for store in [&project, &*self.shared] {
+                let infos = (0..).map_while(|index| store.book().info(index));
+                for info in infos {
+                    book.push(info.clone());
+                }
+            }
+            LazyHash::new(book)
+        });
+        self.project = project;
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        self.book.as_ref().unwrap_or_else(|| self.shared.book())
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        if self.book.is_none() {
+            return self.shared.font(index);
+        }
+        let project = project_len(&self.project);
+        if index < project {
+            self.project.font(index)
+        } else {
+            self.shared.font(index - project)
+        }
+    }
+}
+
+/// Number of fonts in a store.
+fn project_len(store: &FontStore) -> usize {
+    (0..)
+        .take_while(|&index| store.book().info(index).is_some())
+        .count()
+}
+
+/// Extensions of the font files picked up in a project folder.
+const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
+
+/// Folders under this depth below the project root are not searched for fonts.
+const PROJECT_FONT_MAX_DEPTH: usize = 4;
+
+/// At most this many folder entries are looked at when searching a project
+/// for fonts, so a project opened on a huge folder (or the home directory,
+/// when no project is open) cannot stall a compilation.
+const PROJECT_FONT_MAX_ENTRIES: usize = 10_000;
+
+fn is_font_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            FONT_EXTENSIONS
+                .iter()
+                .any(|font| ext.eq_ignore_ascii_case(font))
+        })
+}
+
+/// Font files of a project folder, in a stable (sorted) order. Hidden folders,
+/// `target` and `node_modules` are skipped, and so are symlinks, which could
+/// lead out of the project.
+fn scan_project_fonts(root: &Path) -> Vec<(FontPath, FontInfo)> {
+    let mut fonts = Vec::new();
+    let mut seen = 0;
+    let mut stack = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            seen += 1;
+            if seen > PROJECT_FONT_MAX_ENTRIES {
+                return fonts;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let skipped = name.starts_with('.') || name == "target" || name == "node_modules";
+                if !skipped && depth < PROJECT_FONT_MAX_DEPTH {
+                    subdirs.push((path, depth + 1));
+                }
+            } else if kind.is_file() && is_font_file(&path) {
+                let Ok(data) = std::fs::read(&path) else {
+                    continue;
+                };
+                for (index, info) in FontInfo::iter(&data).enumerate() {
+                    let index = index as u32;
+                    fonts.push((
+                        FontPath {
+                            path: path.clone(),
+                            index,
+                        },
+                        info,
+                    ));
+                }
+            }
+        }
+        // Depth first, in name order.
+        stack.extend(subdirs.into_iter().rev());
+    }
+    fonts
+}
+
+/// Runs `f` a second time when its first error is `transient`.
+fn retry<T, E>(
+    mut f: impl FnMut() -> Result<T, E>,
+    transient: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    match f() {
+        Err(error) if transient(&error) => f(),
+        result => result,
+    }
+}
+
+/// Whether a failed download may succeed if tried again at once: a server
+/// error, rate limiting or a dropped connection. A missing package (404) or a
+/// timeout is not retried: the first would fail the same way, the second would
+/// double the wait (see `PACKAGE_DOWNLOAD_TIMEOUT`).
+fn is_transient(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::StatusCode(status) => *status >= 500 || *status == 429,
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed => true,
+        _ => false,
     }
 }
 
@@ -787,11 +966,6 @@ fn decode_package_archive(
         ))));
     }
     Ok(decompressed)
-}
-
-fn http_successful(status: u16) -> bool {
-    // 2XX
-    status / 100 == 2
 }
 
 /// Whether a package directory in the cache is complete and can be trusted.
@@ -992,6 +1166,115 @@ mod tests {
             4,
             "the next compilation checks each file again"
         );
+    }
+
+    #[test]
+    fn files_unused_for_many_compilations_are_evicted() {
+        let dir = tempdir().unwrap();
+        let (mut world, img_path) = test_world(dir.path());
+        std::fs::write(&img_path, b"image").unwrap();
+        std::fs::write(dir.path().join("kept.typ"), "= Kept").unwrap();
+        let img = project_file_id("img.png");
+        let kept = project_file_id("kept.typ");
+        let cached = |world: &TypstWrapperWorld, id| world.files.lock().unwrap().contains_key(&id);
+
+        world.file(img).unwrap();
+        for _ in 0..MAX_UNUSED_COMPILES {
+            world.begin_compile();
+            world.source(kept).unwrap();
+        }
+        assert!(cached(&world, img), "still within the limit");
+
+        world.begin_compile();
+        world.source(kept).unwrap();
+        assert!(!cached(&world, img), "unused for too long");
+        assert!(cached(&world, kept), "a file used at every compile stays");
+        // An evicted file is simply read again.
+        assert_eq!(&world.file(img).unwrap()[..], b"image");
+    }
+
+    /// Bytes of an embedded font, to write as a project font file.
+    fn font_file_bytes() -> (Vec<u8>, String) {
+        let (font, info) = typst_kit::fonts::embedded().next().unwrap();
+        (font.data().to_vec(), info.family)
+    }
+
+    #[test]
+    fn project_fonts_come_first_and_follow_the_folder() {
+        let dir = tempdir().unwrap();
+        let (mut world, _) = test_world(dir.path());
+        let shared = get_fonts();
+        let shared_len = project_len(&shared);
+
+        // Not enabled: the shared book as it is.
+        world.begin_compile();
+        assert!(std::ptr::eq(world.book(), shared.book()));
+
+        let (data, family) = font_file_bytes();
+        std::fs::create_dir_all(dir.path().join("fonts")).unwrap();
+        let font_path = dir.path().join("fonts").join("Mine.TTF");
+        std::fs::write(&font_path, &data).unwrap();
+        // Hidden folders and `node_modules` are skipped.
+        for skipped in [".git", "node_modules"] {
+            std::fs::create_dir_all(dir.path().join(skipped)).unwrap();
+            std::fs::write(dir.path().join(skipped).join("x.ttf"), &data).unwrap();
+        }
+
+        world.load_project_fonts();
+        world.begin_compile();
+        assert_eq!(world.book().info(0).unwrap().family, family);
+        assert!(world.book().info(shared_len).is_some());
+        assert!(
+            world.book().info(shared_len + 1).is_none(),
+            "one project font only"
+        );
+        assert_eq!(world.font(0).unwrap().data().as_slice(), &data[..]);
+        assert_eq!(
+            world.font(1).unwrap().data().as_slice(),
+            shared.font(0).unwrap().data().as_slice()
+        );
+
+        // A non-font file does not trigger a rescan, a font file does.
+        std::fs::remove_file(&font_path).unwrap();
+        world.reset_file(&dir.path().join("main.typ"));
+        world.begin_compile();
+        assert!(world.book().info(shared_len).is_some());
+        world.reset_file(&font_path);
+        world.begin_compile();
+        assert!(std::ptr::eq(world.book(), shared.book()));
+    }
+
+    #[test]
+    fn only_transient_download_errors_are_retried() {
+        assert!(is_transient(&ureq::Error::StatusCode(503)));
+        assert!(is_transient(&ureq::Error::StatusCode(429)));
+        assert!(is_transient(&ureq::Error::ConnectionFailed));
+        assert!(!is_transient(&ureq::Error::StatusCode(404)));
+        assert!(!is_transient(&ureq::Error::Timeout(ureq::Timeout::Global)));
+
+        let mut calls = 0;
+        let result: Result<(), u16> = retry(
+            || {
+                calls += 1;
+                Err(404)
+            },
+            |status| *status >= 500,
+        );
+        assert_eq!((result, calls), (Err(404), 1));
+
+        let mut calls = 0;
+        let result = retry(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(503)
+                } else {
+                    Ok(())
+                }
+            },
+            |status| *status >= 500,
+        );
+        assert_eq!((result, calls), (Ok(()), 2));
     }
 
     #[test]

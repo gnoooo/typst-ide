@@ -115,7 +115,9 @@ pub(super) fn load_sources(
         .as_ref()
         .is_none_or(|(_, cached_root)| *cached_root != root)
     {
-        *slot = Some((create_world_with_root(&root, ""), root));
+        let mut world = create_world_with_root(&root, "");
+        world.load_project_fonts();
+        *slot = Some((world, root));
     }
     let (world, _) = slot.as_mut().expect("world was just created");
     world

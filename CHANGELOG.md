@@ -11,6 +11,7 @@
 - **New default dark theme** : neutral graphite instead of slate blue, with the editor on a slightly lighter surface and the slate blue of the light theme kept as accent. An unedited `default.json` gets the new dark colors at the next launch, an edited one is left as it is.
 - **Bundled themes** : **Help > Change theme** now offers Catppuccin, Dracula, Gruvbox, Kanagawa, Nord, Solarized and Tokyo Night, with a light and a dark variant where the original palette has one. They are copied to the themes folder and can be edited like any theme. A copy left unedited is updated with the app, an edited one is kept. Contributed by Mordelia.
 - **Live theme editing** : saving the active theme file, from any editor or a script, applies it at once, without **Reload** in the picker. A file caught half written keeps the previous colors. Contributed by Mordelia.
+- **Project fonts** : the font files of the project folder (`.ttf`, `.otf`, `.ttc`, `.otc`, in a `fonts/` folder for example) are used by the document without being installed, before the system fonts of the same family. A font file added, imported or removed is taken into account at the next compile.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 - **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
 
@@ -36,6 +37,8 @@
 - **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
 - **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.
 - **Preview speed** : a file already checked for the current compile is served from memory without looking up its path on disk again each time Typst asks for it during that compile.
+- **Packages** : a package or version that does not exist on Typst Universe is reported as not found instead of a network error, and is no longer asked for twice. A download that times out is no longer retried, which doubled the wait.
+- **Memory** : files the document stopped using (a removed image, for example) are dropped from memory after 30 compiles instead of staying until the project is closed.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 
 ### Notes

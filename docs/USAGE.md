@@ -39,6 +39,11 @@ the Typst CLI or on Typst.app.
 - **Project files** (folder button, or **Edit > Manage project files**): browse
   the folder, create, rename, move, import and delete files. Moving or
   renaming a file updates the open editors.
+- **Fonts**: `.ttf`, `.otf`, `.ttc` and `.otc` files anywhere in the
+  project (a `fonts/` folder, for example) can be used by the document
+  without installing them. They take precedence over a system font of the
+  same family. Hidden folders, `target` and `node_modules` are not searched.
+  The Typst CLI needs `--font-path fonts` for the same result.
 - **External changes**: when a file shown in the editor is modified by another
   program, two buttons appear in the toolbar to reload it or to keep your
   version and overwrite it.
