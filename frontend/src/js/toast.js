@@ -36,3 +36,33 @@ export function showToast(type, message, duration = 3500) {
     const timer = setTimeout(remove, duration);
     toast.addEventListener('click', () => { clearTimeout(timer); remove(); });
 }
+
+/**
+ * Shows an info toast that stays until `close()` is called, with a text that
+ * `update()` replaces (a download progress, for example).
+ * @param {string} message
+ * @returns {{ update: (message: string) => void, close: () => void }}
+ */
+export function showProgressToast(message) {
+    const container = getContainer();
+    const toast = document.createElement('div');
+    toast.className = 'toast info';
+    toast.setAttribute('role', 'status');
+    toast.textContent = message;
+    container?.appendChild(toast);
+    let closed = false;
+    return {
+        update(text) {
+            if (!closed) toast.textContent = text;
+        },
+        close() {
+            if (closed) return;
+            closed = true;
+            if (!toast.isConnected) return;
+            toast.classList.add('removing');
+            toast.addEventListener('animationend', () => toast.remove(), { once: true });
+            // Without animations (reduced motion, tests) `animationend` never fires.
+            setTimeout(() => toast.remove(), 1000);
+        },
+    };
+}

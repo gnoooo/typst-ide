@@ -152,6 +152,33 @@ fn main() {
 
             app.manage(CompileState::new());
 
+            // A first `#import` of a package downloads it during the compile:
+            // the main window shows its progress instead of a frozen preview.
+            let handle = app.handle().clone();
+            typst_ide_core::set_download_observer(move |event| {
+                use typst_ide_core::DownloadEvent;
+                let payload = match event {
+                    DownloadEvent::Started { package } => {
+                        serde_json::json!({ "package": package, "state": "started" })
+                    }
+                    DownloadEvent::Progress {
+                        package,
+                        received,
+                        total,
+                    } => serde_json::json!({
+                        "package": package,
+                        "state": "progress",
+                        "received": received,
+                        "total": total,
+                    }),
+                    DownloadEvent::Finished { package, ok } => serde_json::json!({
+                        "package": package,
+                        "state": if *ok { "done" } else { "failed" },
+                    }),
+                };
+                let _ = handle.emit_to("main", "package:download", payload);
+            });
+
             // FS sandbox + PDF export anchors, filled by open/create_project
             // and pick_pdf_path respectively. Never set from frontend args.
             app.manage(ProjectRootState(Mutex::new(None)));

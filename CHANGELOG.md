@@ -12,6 +12,7 @@
 - **Bundled themes** : **Help > Change theme** now offers Catppuccin, Dracula, Gruvbox, Kanagawa, Nord, Solarized and Tokyo Night, with a light and a dark variant where the original palette has one. They are copied to the themes folder and can be edited like any theme. A copy left unedited is updated with the app, an edited one is kept. Contributed by Mordelia.
 - **Live theme editing** : saving the active theme file, from any editor or a script, applies it at once, without **Reload** in the picker. A file caught half written keeps the previous colors. Contributed by Mordelia.
 - **Project fonts** : the font files of the project folder (`.ttf`, `.otf`, `.ttc`, `.otc`, in a `fonts/` folder for example) are used by the document without being installed, before the system fonts of the same family. A font file added, imported or removed is taken into account at the next compile.
+- **Package downloads** : the first compile that imports a package shows the progress of its download at the bottom right, instead of a preview that seems frozen until it ends.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 - **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
 

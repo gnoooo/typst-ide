@@ -140,7 +140,9 @@ export next to the new ones.
   import** writes `#import "@preview/name:version": *` at the cursor, for the
   version chosen in the list. Opening the browser reuses the copy of the list
   downloaded less than a day ago, otherwise it downloads it again. **↻**
-  downloads it now. Offline, the last copy is used.
+  downloads it now. Offline, the last copy is used. The first compile that
+  imports a package downloads it, with its progress shown at the bottom
+  right. It is then kept in the Typst package cache, shared with the CLI.
 - **Spell checking**: unknown words of the text are underlined. Code, math,
   raw text, labels, references, links and comments are not checked. On an
   underlined word, `Ctrl+.` or right-click > **Spelling suggestions** lists

@@ -60,6 +60,102 @@ static PACKAGE_DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
 /// process (combined with the process id, see [`TempPackageDir`]).
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Step of a package download from Typst Universe, reported to the observer
+/// set with [`set_download_observer`]. `package` reads `@preview/name:version`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadEvent {
+    /// The download starts (the package is not on disk yet).
+    Started { package: String },
+    /// `received` compressed bytes arrived, out of `total` when the server
+    /// gave a length. Sent at most every [`PROGRESS_STEP`] bytes.
+    Progress {
+        package: String,
+        received: u64,
+        total: Option<u64>,
+    },
+    /// The download ended, installed (`ok`) or failed.
+    Finished { package: String, ok: bool },
+}
+
+type DownloadObserver = Box<dyn Fn(&DownloadEvent) + Send + Sync>;
+
+static DOWNLOAD_OBSERVER: OnceLock<DownloadObserver> = OnceLock::new();
+
+/// Sets the function told about every package download of the process, so
+/// that an interface can show it: a first download blocks the compilation
+/// for as long as it takes (up to `PACKAGE_DOWNLOAD_TIMEOUT`). Only the first
+/// call counts. The observer runs on the compiling thread and must be quick.
+pub fn set_download_observer(observer: impl Fn(&DownloadEvent) + Send + Sync + 'static) {
+    let _ = DOWNLOAD_OBSERVER.set(Box::new(observer));
+}
+
+fn report(event: DownloadEvent) {
+    if let Some(observer) = DOWNLOAD_OBSERVER.get() {
+        observer(&event);
+    }
+}
+
+/// A progress event is sent each time this many more bytes arrived.
+pub const PROGRESS_STEP: u64 = 64 * 1024;
+
+/// Wraps the response body to report the bytes read through `on_progress`,
+/// every [`PROGRESS_STEP`] bytes and once at the end.
+struct ProgressReader<R, F> {
+    inner: R,
+    received: u64,
+    reported: u64,
+    on_progress: F,
+}
+
+impl<R: Read, F: FnMut(u64)> ProgressReader<R, F> {
+    fn new(inner: R, on_progress: F) -> Self {
+        Self {
+            inner,
+            received: 0,
+            reported: 0,
+            on_progress,
+        }
+    }
+}
+
+impl<R: Read, F: FnMut(u64)> Read for ProgressReader<R, F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.received += read as u64;
+        let ended = read == 0 && self.received > self.reported;
+        if ended || self.received - self.reported >= PROGRESS_STEP {
+            self.reported = self.received;
+            (self.on_progress)(self.received);
+        }
+        Ok(read)
+    }
+}
+
+/// Sends [`DownloadEvent::Finished`] when dropped, so that every way out of
+/// a download (an error returned with `?` included) ends it for the observer.
+struct DownloadReport {
+    package: String,
+    ok: bool,
+}
+
+impl DownloadReport {
+    fn start(package: String) -> Self {
+        report(DownloadEvent::Started {
+            package: package.clone(),
+        });
+        Self { package, ok: false }
+    }
+}
+
+impl Drop for DownloadReport {
+    fn drop(&mut self) {
+        report(DownloadEvent::Finished {
+            package: std::mem::take(&mut self.package),
+            ok: self.ok,
+        });
+    }
+}
+
 /// Typst's standard package cache directory (`~/.cache/typst/packages` on
 /// Linux), shared with the Typst CLI and `typst-kit`, so already downloaded
 /// packages are reused instead of being fetched again.
@@ -608,7 +704,7 @@ impl TypstWrapperWorld {
             return Ok(path);
         }
 
-        eprintln!("downloading {package}");
+        let mut download = DownloadReport::start(package.to_string());
         let url = format!(
             "https://packages.typst.org/{}/{}-{}.tar.gz",
             package.namespace, package.name, package.version,
@@ -621,13 +717,25 @@ impl TypstWrapperWorld {
                 error => PackageError::NetworkFailed(Some(eco_format!("{error}"))),
             })?;
 
+        let body = response.into_body();
+        let total = body.content_length();
+        let name = package.to_string();
+        let reader = ProgressReader::new(body.into_reader(), |received| {
+            report(DownloadEvent::Progress {
+                package: name.clone(),
+                received,
+                total,
+            })
+        });
         let raw_archive = decode_package_archive(
-            response.into_body().into_reader(),
+            reader,
             MAX_COMPRESSED_ARCHIVE_SIZE,
             MAX_DECOMPRESSED_ARCHIVE_SIZE,
         )?;
 
-        self.install_archive(package, &raw_archive)
+        let installed = self.install_archive(package, &raw_archive)?;
+        download.ok = true;
+        Ok(installed)
     }
 
     /// Unpacks a downloaded archive into the package cache and returns the path
@@ -1242,6 +1350,37 @@ mod tests {
         world.reset_file(&font_path);
         world.begin_compile();
         assert!(std::ptr::eq(world.book(), shared.book()));
+    }
+
+    #[test]
+    fn progress_is_reported_by_steps_and_at_the_end() {
+        let size = PROGRESS_STEP as usize * 3 + 100;
+        let data = vec![7u8; size];
+        let mut seen = Vec::new();
+        let mut reader = ProgressReader::new(&data[..], |received| seen.push(received));
+        let mut out = Vec::new();
+        // Small reads, like a network body.
+        let mut buf = [0u8; 1000];
+        loop {
+            let n = reader.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(out, data);
+        assert_eq!(seen.len(), 3, "two full steps, then the end: {seen:?}");
+        assert!(seen[0] >= PROGRESS_STEP && seen[0] < PROGRESS_STEP + 1000);
+        assert_eq!(*seen.last().unwrap(), size as u64);
+    }
+
+    #[test]
+    fn a_small_download_is_reported_once_at_the_end() {
+        let data = [1u8; 10];
+        let mut seen = Vec::new();
+        let mut reader = ProgressReader::new(&data[..], |received| seen.push(received));
+        std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+        assert_eq!(seen, vec![10]);
     }
 
     #[test]

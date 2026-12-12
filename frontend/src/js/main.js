@@ -32,6 +32,7 @@ import { registerTypstAssist } from "./typst-assist.js";
 import { openProjectSearch } from "./project-search.js";
 import { openPackageBrowser } from "./package-browser.js";
 import { initUpdateCheck } from "./update-check.js";
+import { initPackageDownloads } from "./package-download.js";
 import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, getEffectiveSpellLang, setSpellLang, onSpellSettingsChange, LANG_CHOICES as SPELL_LANGS } from "./spellcheck.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
@@ -259,6 +260,7 @@ async function main() {
   });
 
   initWordCount(editor);
+  initPackageDownloads();
 
   // ## Spell checking (View menu) ###################################
   initSpellcheck(editor);
