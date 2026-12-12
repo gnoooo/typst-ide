@@ -80,18 +80,7 @@ walks through a first session.
 
 ## How it fits together
 
-```
-frontend (Monaco editor, preview, dialogs)
-   │  Tauri IPC (invoke)
-   ▼
-crates/app (Tauri commands, compile worker, sandboxed file access)
-   │
-   ▼
-crates/core (compile, preview pages, click/cursor mapping, notes and history DB)
-   │
-   ▼
-crates/typst-as-library (Typst World: files, fonts, packages)
-```
+![Architecture](docs/images/project-architecture.png)
 
 The editor sends the main file, plus the unsaved content of the file being
 edited, to a compile worker. The compiler returns the page layout, and the
