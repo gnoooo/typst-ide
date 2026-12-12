@@ -4,7 +4,7 @@
 
 ### Highlights
 
-- **Autocompletion and tooltips** : Typst's own completion engine suggests functions, parameters, fields, symbols, fonts, project files, packages and document labels, with their documentation. Hovering a name shows its documentation or value.
+- **Autocompletion and tooltips** : Typst's own completion engine suggests functions, parameters, fields, symbols, fonts, project files (the images in `image("`, the `.typ` files in `#include "`...), packages (every Typst Universe package and version after `#import "@`, and the ones on the computer, `@local` included) and document labels, with their documentation. Hovering a name shows its documentation or value.
 - **Search and replace in project** (`Ctrl+Shift+F`) : finds a text in every file of the project and opens the chosen match. The **⇄** button replaces one match, one file or every file found. Open files can be undone with `Ctrl+Z`.
 - **Typst Universe packages** : **Edit > Typst Universe packages…** searches the official package list by name, keyword or description, and inserts the `#import` of the chosen version at the cursor. The list is kept for a day and still works offline.
 - **Spell checking** : unknown words of the text are underlined, in French or English. Code, math, raw text, labels, links and comments are left out. `Ctrl+.` or right-click > **Spelling suggestions** lists the corrections and **Add to dictionary**. The language is found for each file (its `#set text(lang: ..)`, else its words), or chosen in the **View** menu, where the checker can also be turned off.
@@ -43,7 +43,7 @@
 - **Failed saves** : a write that fails (full disk, for example) no longer leaves a `.tmp` file next to the project files.
 - **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.
 - **Preview speed** : a file already checked for the current compile is served from memory without looking up its path on disk again each time Typst asks for it during that compile.
-- **Packages** : a package or version that does not exist on Typst Universe is reported as not found instead of a network error, and is no longer asked for twice. A download that times out is no longer retried, which doubled the wait.
+- **Packages** : a package or version that does not exist on Typst Universe is reported as not found instead of a network error, and is no longer asked for twice. A download that times out is no longer retried, which doubled the wait. A failed download is tried again after a minute, instead of at every keystroke. A large package on a slow connection now has 5 minutes, where 30 s for the whole download could never be enough. Downloads use the certificates of the system, like the Typst CLI, so they work behind a company or school proxy with its own certificate authority (the package list and the update check too).
 - **Memory** : files the document stopped using (a removed image, for example) are dropped from memory after 30 compiles instead of staying until the project is closed. Completions and tooltips do not count as compiles.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 

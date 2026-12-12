@@ -152,6 +152,13 @@ fn main() {
 
             app.manage(CompileState::new());
 
+            // The completion of `@preview` imports proposes the packages of
+            // the index kept by the package browser (read now, without the
+            // network, and downloaded when an import needs a newer one).
+            if let Ok(cache) = commands::packages::index_cache_file(app.handle()) {
+                typst_ide_core::universe::init_completion(cache);
+            }
+
             // A first `#import` of a package downloads it during the compile:
             // the main window shows its progress instead of a frozen preview.
             let handle = app.handle().clone();

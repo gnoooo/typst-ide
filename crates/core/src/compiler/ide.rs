@@ -21,7 +21,9 @@ use super::compile::{
 };
 
 /// Most completions returned at once: Monaco filters them as the user types,
-/// a few hundred are plenty and keep the IPC payload small.
+/// a few hundred are plenty and keep the IPC payload small. Past that (the
+/// packages of Typst Universe, the files of a large project), the list says it
+/// is incomplete and Monaco asks again as the user types.
 const MAX_COMPLETIONS: usize = 400;
 
 /// A completion, ready for Monaco.
@@ -44,6 +46,20 @@ pub struct Completions {
     /// Start of the replaced text (Monaco UTF-16 column).
     pub column: u32,
     pub items: Vec<CompletionItem>,
+    /// More completions match the typed text than `items` holds: Monaco must
+    /// ask again as the user types instead of filtering this list.
+    pub incomplete: bool,
+}
+
+/// Whether `label` holds the characters of `typed` in order, case ignored:
+/// the completions Monaco may still show for that text (its own matching is
+/// stricter, never looser).
+fn may_match(label: &str, typed: &str) -> bool {
+    let mut label = label.chars().flat_map(char::to_lowercase);
+    typed
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|wanted| label.any(|c| c == wanted))
 }
 
 /// A hover tooltip: Typst code to highlight, or plain text.
@@ -117,8 +133,14 @@ pub fn complete_at<'a>(
             let (from, completions) =
                 typst_ide::autocomplete(world, document, source, offset, explicit)?;
             let (line, column) = source_byte_to_line_col(source, from);
-            let items = completions
+            // Only what the typed text may still select is sent, so that the
+            // limit drops the completions the user is not after.
+            let typed = source.text().get(from..offset).unwrap_or_default();
+            let mut matching = completions
                 .into_iter()
+                .filter(|c| may_match(&c.label, typed));
+            let items = matching
+                .by_ref()
                 .take(MAX_COMPLETIONS)
                 .map(|c| CompletionItem {
                     insert: to_monaco_snippet(c.apply.as_deref().unwrap_or(&c.label)),
@@ -131,6 +153,7 @@ pub fn complete_at<'a>(
                 line,
                 column,
                 items,
+                incomplete: matching.next().is_some(),
             })
         },
     )
@@ -259,6 +282,96 @@ mod tests {
                 .iter()
                 .any(|c| c.label == "fill" && c.kind == "param")
         );
+    }
+
+    /// Labels of the completions at `line:column` of `main` in a project
+    /// holding `files`, and whether the list is incomplete.
+    fn complete_in_project(files: &[&str], main: &str, column: u32) -> (Vec<String>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main,
+            active: None,
+        };
+        let result = complete_at(Some(&root), sources, 1, column, true).expect("completions");
+        let labels = result.items.into_iter().map(|c| c.label).collect();
+        (labels, result.incomplete)
+    }
+
+    #[test]
+    fn paths_complete_with_the_project_files_of_the_right_kind() {
+        let _lock = super::super::preview_test_lock();
+        let files = [
+            "main.typ",
+            "img/photo.png",
+            "img/plan.svg",
+            "data.csv",
+            "notes.txt",
+        ];
+        let (labels, incomplete) = complete_in_project(&files, "#image(\"\")", 9);
+        assert!(
+            labels.contains(&"\"img/photo.png\"".to_owned()),
+            "{labels:?}"
+        );
+        assert!(
+            labels.contains(&"\"img/plan.svg\"".to_owned()),
+            "{labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.contains("data.csv") || l.contains("notes"))
+        );
+        assert!(!incomplete);
+
+        let (labels, _) = complete_in_project(&files, "#csv(\"\")", 7);
+        assert!(labels.contains(&"\"data.csv\"".to_owned()), "{labels:?}");
+    }
+
+    #[test]
+    fn imports_complete_with_packages_and_long_lists_say_so() {
+        let _lock = super::super::preview_test_lock();
+        let spec = |text: &str| text.parse().unwrap();
+        let mut packages: Vec<typst_ide_world::PackageEntry> = (0..500)
+            .map(|i| (spec(&format!("@preview/pkg-{i:03}:1.0.0")), None))
+            .collect();
+        packages.push((spec("@preview/cetz:0.4.0"), Some("Drawing".into())));
+        packages.push((spec("@preview/cetz:0.3.0"), Some("Drawing".into())));
+        typst_ide_world::set_universe_packages(packages, true);
+
+        // Every package, one version each: too many for one list.
+        let (labels, incomplete) = complete_in_project(&["main.typ"], "#import \"@\"", 11);
+        assert_eq!(labels.len(), MAX_COMPLETIONS);
+        assert!(incomplete, "Monaco must ask again as the user types");
+
+        // Typing narrows it to what matches, complete again.
+        let main = "#import \"@preview/ce\"";
+        let (labels, incomplete) = complete_in_project(&["main.typ"], main, 21);
+        assert_eq!(labels, ["\"@preview/cetz:0.4.0\""]);
+        assert!(!incomplete);
+
+        // After the colon, every version.
+        let main = "#import \"@preview/cetz:\"";
+        let (labels, _) = complete_in_project(&["main.typ"], main, 24);
+        assert!(
+            labels.contains(&"\"@preview/cetz:0.3.0\"".to_owned()),
+            "{labels:?}"
+        );
+        typst_ide_world::set_universe_packages(Vec::new(), true);
+    }
+
+    #[test]
+    fn completions_keep_what_the_typed_text_may_select() {
+        assert!(may_match("\"@preview/cetz:0.4.0\"", "\"@pre/cz"));
+        assert!(may_match("Text", "tX"));
+        assert!(may_match("anything", ""));
+        assert!(!may_match("\"@preview/cetz:0.4.0\"", "\"@preview/tab"));
     }
 
     #[test]

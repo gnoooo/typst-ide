@@ -6,9 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use typst::syntax::package::PackageVersion;
@@ -17,8 +18,6 @@ use typst::syntax::package::PackageVersion;
 pub const INDEX_URL: &str = "https://packages.typst.org/preview/index.json";
 /// A cached index younger than this is used without asking the network.
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-/// Whole request, from DNS to the last byte.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// The index is about 2.5 MB: anything far larger is not the index.
 const MAX_INDEX_SIZE: u64 = 32 * 1024 * 1024;
 
@@ -120,12 +119,10 @@ pub fn summarize(raw: &[u8]) -> Result<Vec<PackageSummary>, String> {
 
 /// Downloads the raw index.
 pub fn fetch_index() -> Result<Vec<u8>, String> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(FETCH_TIMEOUT))
-            .build(),
-    );
-    let response = agent.get(INDEX_URL).call().map_err(|e| e.to_string())?;
+    let response = typst_ide_world::http_agent()
+        .get(INDEX_URL)
+        .call()
+        .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     response
         .into_body()
@@ -197,6 +194,94 @@ pub fn load_index(
     }
 }
 
+// ## Completion of imports ####################################################
+
+/// The index file of the app (see [`init_completion`]).
+static INDEX_CACHE: OnceLock<PathBuf> = OnceLock::new();
+/// When the completion last asked for a newer index.
+static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+/// Fetch time of the index given to the completion, so an older one never
+/// replaces it.
+static PUBLISHED_AT: Mutex<Option<i64>> = Mutex::new(None);
+/// The completion asks the network for a newer index at most this often
+/// (offline, it would otherwise try at every keystroke).
+const REQUEST_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Lets the completion of imports propose the `@preview` packages: the copy
+/// of the index in `cache_file` is read now, whatever its age, without the
+/// network. A newer one is downloaded the first time an import is completed
+/// while that copy is missing or more than [`MAX_AGE`] old. Only the first
+/// call counts.
+pub fn init_completion(cache_file: PathBuf) {
+    if INDEX_CACHE.set(cache_file.clone()).is_err() {
+        return;
+    }
+    typst_ide_world::set_universe_request(request_index);
+    std::thread::spawn(move || {
+        let offline = || Err("no index on disk".to_owned());
+        if let Ok(index) = load_index(&cache_file, Duration::MAX, false, offline) {
+            publish(&index);
+        }
+    });
+}
+
+/// Downloads a newer index for the completion, in the background, unless it
+/// was tried less than [`REQUEST_EVERY`] ago.
+fn request_index() {
+    let Some(cache) = INDEX_CACHE.get() else {
+        return;
+    };
+    {
+        let mut last = LAST_REQUEST.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|at| at.elapsed() < REQUEST_EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let cache = cache.clone();
+    std::thread::spawn(move || {
+        if let Ok(index) = load_index(&cache, MAX_AGE, false, fetch_index) {
+            publish(&index);
+        }
+    });
+}
+
+/// Every version of every package of `index`, as the completion proposes them.
+fn completion_entries(index: &PackageIndex) -> Vec<typst_ide_world::PackageEntry> {
+    index
+        .packages
+        .iter()
+        .flat_map(|package| {
+            let description = (!package.description.is_empty())
+                .then(|| typst::diag::EcoString::from(package.description.as_str()));
+            package.versions.iter().filter_map(move |version| {
+                let spec = typst::syntax::package::PackageSpec {
+                    namespace: "preview".into(),
+                    name: package.name.as_str().into(),
+                    version: PackageVersion::from_str(version).ok()?,
+                };
+                Some((spec, description.clone()))
+            })
+        })
+        .collect()
+}
+
+/// Gives `index` to the completion of imports, unless it already has a more
+/// recent one.
+pub fn publish(index: &PackageIndex) {
+    let mut published = PUBLISHED_AT.lock().unwrap_or_else(|p| p.into_inner());
+    if published.is_some_and(|at| index.fetched_at.is_none_or(|fetched| fetched < at)) {
+        return;
+    }
+    *published = index.fetched_at;
+    let fresh = !index.stale
+        && index
+            .fetched_at
+            .zip(unix(SystemTime::now()))
+            .is_some_and(|(fetched, now)| now - fetched < MAX_AGE.as_secs() as i64);
+    typst_ide_world::set_universe_packages(completion_entries(index), fresh);
+}
+
 /// Versions of `name` already on this computer: downloaded to Typst's
 /// package cache or installed in its data directory (`@preview` only).
 pub fn local_versions(name: &str) -> Vec<String> {
@@ -254,6 +339,34 @@ mod tests {
         assert_eq!(cetz.updated_at, Some(1700000000));
         assert!(!cetz.template);
         assert!(packages[0].template);
+    }
+
+    #[test]
+    fn completion_gets_every_version_with_the_description() {
+        let index = PackageIndex {
+            packages: summarize(RAW.as_bytes()).unwrap(),
+            stale: false,
+            fetched_at: Some(0),
+        };
+        let entries: Vec<(String, Option<String>)> = completion_entries(&index)
+            .into_iter()
+            .map(|(spec, description)| (spec.to_string(), description.map(Into::into)))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("@preview/academic:1.0.0".to_owned(), None),
+                (
+                    "@preview/cetz:0.10.0".to_owned(),
+                    Some("Drawing".to_owned())
+                ),
+                ("@preview/cetz:0.9.1".to_owned(), Some("Drawing".to_owned())),
+                (
+                    "@preview/cetz:0.2.10".to_owned(),
+                    Some("Drawing".to_owned())
+                ),
+            ]
+        );
     }
 
     #[test]

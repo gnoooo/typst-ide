@@ -11,7 +11,7 @@ typst-ide = { version = "0.15", default-features = false }
 typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 
 # Downloading and unpacking Typst Universe packages
-ureq = "3.2.0"
+ureq = { version = "3.2.0", features = ["platform-verifier"] }
 zune-inflate = { version = "0.2", default-features = false, features = ["gzip", "std"] }
 tar = "0.4"
 dirs = "6"

@@ -29,9 +29,17 @@ Start with these in every case:
 ## A package does not download
 
 Typst packages (`@preview/...`) are downloaded the first time they are used,
-which needs the network. Downloads time out after 30 s. They go to Typst's
+which needs the network. A download gives up when the server cannot be reached
+within 15 s, does not answer within 30 s, or takes more than 5 minutes. A
+failed download is tried again a minute later, at the next compile, so that
+each keystroke does not wait for the network again. Packages go to Typst's
 package cache, shared with the Typst CLI, so a package fetched with
-`typst compile` is reused. Local packages (`@local/...`) must be in Typst's data
+`typst compile` is reused.
+
+The certificates of the system are used, like the Typst CLI does, so a company
+or school network whose proxy has its own certificate authority works as it
+does in the browser. A proxy set in the usual environment variables
+(`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) is used. Local packages (`@local/...`) must be in Typst's data
 directory, see [Configuration](CONFIGURATION.md#where-files-are-stored).
 
 ## What I type is not saved

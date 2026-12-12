@@ -18,7 +18,15 @@ compilations, so that comemo reuses the work of the previous keystroke.
 - **Packages**: looked up in Typst's data directory (`@local` and others),
   then in its cache, both shared with the Typst CLI. `@preview` packages are
   downloaded from Typst Universe into the cache, size-capped and unpacked
-  atomically. `set_download_observer` reports each download.
+  atomically. `set_download_observer` reports each download. A failed
+  download is given again for a minute without asking the network.
+- **Network**: `http_agent` is the HTTP client of the app, with a time limit
+  for each step (connection, answer, body) and the certificates of the
+  system.
+- **Completion**: as `typst_ide::IdeWorld`, it lists the project files for
+  paths, and for imports the packages of Typst Universe (given with
+  `set_universe_packages`, asked for with `set_universe_request`) and the
+  ones on disk.
 - **Fonts**: embedded and system fonts, scanned once per process, plus the
   font files of the project folder (`load_project_fonts`), which come first.
 - **Date**: `datetime.today()` is the local date of the compilation.

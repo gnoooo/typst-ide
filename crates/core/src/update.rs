@@ -55,13 +55,13 @@ pub fn newer_release(current: &str, json: &[u8]) -> Result<Option<UpdateInfo>, S
 
 /// Asks GitHub for the latest release.
 pub fn fetch_latest_release() -> Result<Vec<u8>, String> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .build(),
-    );
-    let response = agent
+    // The shared client (system certificates), with a short budget for this
+    // small answer.
+    let response = typst_ide_world::http_agent()
         .get(LATEST_RELEASE_URL)
+        .config()
+        .timeout_global(Some(TIMEOUT))
+        .build()
         .header("User-Agent", "typst-ide")
         .header("Accept", "application/vnd.github+json")
         .call()

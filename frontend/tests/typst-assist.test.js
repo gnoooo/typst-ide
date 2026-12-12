@@ -9,7 +9,7 @@ vi.mock('monaco-editor', () => ({
     languages: {
         CompletionItemKind: { Function: 1, Class: 2, Property: 3, Constant: 4, File: 5, Module: 6, Reference: 7, Text: 8, Operator: 9, Snippet: 10 },
         CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
-        CompletionTriggerKind: { Invoke: 0, TriggerCharacter: 1 },
+        CompletionTriggerKind: { Invoke: 0, TriggerCharacter: 1, TriggerForIncompleteCompletions: 2 },
         registerCompletionItemProvider: (_lang, p) => { providers.complete = p; },
         registerHoverProvider: (_lang, p) => { providers.hover = p; },
     },
@@ -37,6 +37,12 @@ describe('toSuggestions', () => {
         expect(suggestions[0].range).toMatchObject({ startLineNumber: 1, startColumn: 2, endColumn: 5 });
         expect(suggestions[1].documentation).toBeUndefined();
         expect(suggestions[1].sortText).toBe('00001');
+        expect(toSuggestions(result, { lineNumber: 1, column: 5 }).incomplete).toBe(false);
+    });
+
+    it('passes on that a long list is incomplete', () => {
+        const result = { line: 1, column: 9, items: [], incomplete: true };
+        expect(toSuggestions(result, { lineNumber: 1, column: 11 }).incomplete).toBe(true);
     });
 
     it('returns an empty list without a result', () => {
@@ -70,6 +76,14 @@ describe('registerTypstAssist', () => {
             source: 'x', mainPath: null, active: null,
             cursor: { lineNumber: 2, column: 3 }, explicit: true,
         });
+    });
+
+    it('waits for the compile when an incomplete list asks again', async () => {
+        invoke.mockResolvedValue({ line: 1, column: 1, items: [] });
+        await providers.complete.provideCompletionItems(model, { lineNumber: 1, column: 4 }, { triggerKind: 2 });
+        expect(invoke.mock.calls[0][1].explicit).toBe(true);
+        await providers.complete.provideCompletionItems(model, { lineNumber: 1, column: 4 }, { triggerKind: 1 });
+        expect(invoke.mock.calls[1][1].explicit).toBe(false);
     });
 
     it('drops results made stale by an edit and ignores other models', async () => {

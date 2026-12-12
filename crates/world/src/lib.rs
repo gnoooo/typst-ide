@@ -20,10 +20,10 @@ use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
-use typst::diag::{FileError, FileResult, PackageError, PackageResult, eco_format};
+use typst::diag::{EcoString, FileError, FileResult, PackageError, PackageResult, eco_format};
 use typst::foundations::{Bytes, Datetime};
 use typst::syntax::package::{PackageSpec, PackageVersion};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath};
@@ -47,13 +47,71 @@ fn get_fonts() -> Arc<FontStore> {
         .clone()
 }
 
-/// End-to-end timeout for a single package download: from the DNS lookup up to
-/// the last byte of the response body (ureq's `timeout_global`).
+/// Name lookup, and then the connection with its TLS handshake: a server that
+/// cannot be reached fails fast.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// From the request sent to the response headers.
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The response body. Long enough for a large package on a slow connection,
+/// whose progress the interface shows, but bounded: a stalled download blocks
+/// the compilation that needs the package, and with it the preview.
+pub const BODY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The HTTP client of Typst IDE (packages, their index, the update check).
 ///
-/// Without a bounded timeout, a stalled connection blocks the thread inside
-/// `file()`; preview, PDF export and click-to-jump all wait for that lock and
-/// the whole app freezes indefinitely.
-const PACKAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Each step has its own time limit (see [`CONNECT_TIMEOUT`],
+/// [`RESPONSE_TIMEOUT`], [`BODY_TIMEOUT`]) instead of one budget for the whole
+/// request, which a large download on a slow connection could never meet.
+/// Certificates are checked by the system, like the Typst CLI does, so a
+/// network whose proxy has its own certificate authority (in companies,
+/// schools) works as it does for the browser. Proxies are read from the usual
+/// environment variables (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
+pub fn http_agent() -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_resolve(Some(CONNECT_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_recv_body(Some(BODY_TIMEOUT))
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build(),
+    )
+}
+
+/// A failed download is not tried again for this long. Every compilation
+/// (every keystroke) would otherwise ask the network again and wait for it,
+/// for a version that does not exist or a connection that times out.
+pub const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
+
+/// Downloads that failed lately, and how.
+static FAILED_DOWNLOADS: LazyLock<Mutex<HashMap<PackageSpec, (Instant, PackageError)>>> =
+    LazyLock::new(Default::default);
+
+/// How the download of `package` failed less than [`RETRY_FAILED_AFTER`]
+/// before `now`, if it did.
+fn recent_failure(package: &PackageSpec, now: Instant) -> Option<PackageError> {
+    let failures = FAILED_DOWNLOADS.lock().unwrap_or_else(|p| p.into_inner());
+    failures
+        .get(package)
+        .filter(|(at, _)| now.saturating_duration_since(*at) < RETRY_FAILED_AFTER)
+        .map(|(_, error)| error.clone())
+}
+
+/// Remembers how the download of `package` ended at `now`.
+fn remember_download<T>(package: &PackageSpec, result: &PackageResult<T>, now: Instant) {
+    let mut failures = FAILED_DOWNLOADS.lock().unwrap_or_else(|p| p.into_inner());
+    match result {
+        Ok(_) => failures.remove(package),
+        Err(error) => failures.insert(package.clone(), (now, error.clone())),
+    };
+}
 
 /// Maximum size of a downloaded compressed package archive (50 MB).
 const MAX_COMPRESSED_ARCHIVE_SIZE: usize = 50 * 1024 * 1024;
@@ -101,7 +159,7 @@ static DOWNLOAD_OBSERVER: OnceLock<DownloadObserver> = OnceLock::new();
 
 /// Sets the function told about every package download of the process, so
 /// that an interface can show it: a first download blocks the compilation
-/// for as long as it takes (up to `PACKAGE_DOWNLOAD_TIMEOUT`). Only the first
+/// for as long as it takes (up to [`BODY_TIMEOUT`] once started). Only the first
 /// call counts. The observer runs on the compiling thread and must be quick.
 pub fn set_download_observer(observer: impl Fn(&DownloadEvent) + Send + Sync + 'static) {
     let _ = DOWNLOAD_OBSERVER.set(Box::new(observer));
@@ -195,6 +253,79 @@ pub fn package_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("typst").join("packages"))
 }
 
+/// A package that the completion of imports proposes, with its description.
+pub type PackageEntry = (PackageSpec, Option<EcoString>);
+
+/// The packages of Typst Universe, and whether the list is recent enough.
+static UNIVERSE_PACKAGES: Mutex<(Option<Arc<[PackageEntry]>>, bool)> = Mutex::new((None, false));
+
+type UniverseRequest = Box<dyn Fn() + Send + Sync>;
+
+static UNIVERSE_REQUEST: OnceLock<UniverseRequest> = OnceLock::new();
+
+/// Gives the packages of Typst Universe (every version of each) to the
+/// completion of `@preview` imports. `fresh` says whether the list is recent:
+/// while it is not, completing an import asks for a newer one (see
+/// [`set_universe_request`]).
+pub fn set_universe_packages(packages: Vec<PackageEntry>, fresh: bool) {
+    *UNIVERSE_PACKAGES.lock().unwrap_or_else(|p| p.into_inner()) = (Some(packages.into()), fresh);
+}
+
+/// Sets the function called when the completion of an import needs the
+/// packages of Typst Universe and has no recent list. It runs on the thread
+/// of the completion, under its lock: it must only start the work (download
+/// the index, then [`set_universe_packages`]) and return. Only the first call
+/// counts.
+pub fn set_universe_request(request: impl Fn() + Send + Sync + 'static) {
+    let _ = UNIVERSE_REQUEST.set(Box::new(request));
+}
+
+/// The Universe packages known so far, asking for a newer list when needed.
+fn universe_packages() -> Option<Arc<[PackageEntry]>> {
+    let (packages, fresh) = UNIVERSE_PACKAGES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if !fresh && let Some(request) = UNIVERSE_REQUEST.get() {
+        request();
+    }
+    packages
+}
+
+/// Packages installed in `dir` (`namespace/name/version`), for which `valid`
+/// holds.
+fn packages_in(dir: &Path, valid: fn(&Path) -> bool) -> Vec<PackageSpec> {
+    let read = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_owned();
+                (!name.starts_with('.')).then(|| (name, entry.path()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut found = Vec::new();
+    for (namespace, namespace_dir) in read(dir) {
+        for (name, name_dir) in read(&namespace_dir) {
+            for (version, version_dir) in read(&name_dir) {
+                if let Ok(version) = version.parse::<PackageVersion>()
+                    && valid(&version_dir)
+                {
+                    found.push(PackageSpec {
+                        namespace: namespace.as_str().into(),
+                        name: name.as_str().into(),
+                        version,
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The world of one project folder, kept between compilations (see the
 /// crate documentation).
 pub struct ProjectWorld {
@@ -229,6 +360,9 @@ pub struct ProjectWorld {
     /// http agent to download packages.
     http: ureq::Agent,
 
+    /// Where packages are downloaded from (a local server in tests).
+    registry: String,
+
     /// Time of the current compilation, with the local UTC offset, so that
     /// `datetime.today()` is the user's date and not the UTC one.
     now: chrono::DateTime<chrono::FixedOffset>,
@@ -243,6 +377,10 @@ pub struct ProjectWorld {
     /// Number of real compilations, counted by [`Self::evict_unused_files`].
     /// Unlike `generation`, completion and hover requests do not bump it.
     compiles: u64,
+
+    /// Packages the completion of imports proposes, gathered at the first
+    /// request of a compilation (see `IdeWorld::packages`).
+    packages: OnceLock<Vec<PackageEntry>>,
 
     /// Number of `resolve_path` calls, to check that the cache spares them.
     #[cfg(test)]
@@ -265,16 +403,12 @@ impl ProjectWorld {
             now: local_now(),
             package_cache: package_cache_dir(),
             package_data: package_data_dir(),
-            // A bounded global timeout keeps a stalled download from freezing
-            // the app (see `PACKAGE_DOWNLOAD_TIMEOUT`).
-            http: ureq::Agent::new_with_config(
-                ureq::Agent::config_builder()
-                    .timeout_global(Some(PACKAGE_DOWNLOAD_TIMEOUT))
-                    .build(),
-            ),
+            http: http_agent(),
+            registry: "https://packages.typst.org".into(),
             files: Arc::new(Mutex::new(HashMap::new())),
             generation: 0,
             compiles: 0,
+            packages: OnceLock::new(),
             #[cfg(test)]
             resolve_calls: AtomicU64::new(0),
         }
@@ -284,6 +418,7 @@ impl ProjectWorld {
     /// again (once each) the next time Typst asks for them.
     pub fn begin_compile(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.packages = OnceLock::new();
         if self.fonts.project_dirty {
             self.fonts.load_project(&self.root);
         }
@@ -740,10 +875,21 @@ impl ProjectWorld {
             return Ok(path);
         }
 
+        // A recent failure is given again without asking the network.
+        if let Some(error) = recent_failure(package, Instant::now()) {
+            return Err(error);
+        }
+        let result = self.fetch_package(package);
+        remember_download(package, &result, Instant::now());
+        result
+    }
+
+    /// Downloads `package` from the registry and installs it in the cache.
+    fn fetch_package(&self, package: &PackageSpec) -> PackageResult<PathBuf> {
         let mut download = DownloadReport::start(package.to_string());
         let url = format!(
-            "https://packages.typst.org/{}/{}-{}.tar.gz",
-            package.namespace, package.name, package.version,
+            "{}/{}/{}-{}.tar.gz",
+            self.registry, package.namespace, package.name, package.version,
         );
 
         let response =
@@ -834,6 +980,36 @@ impl ProjectWorld {
 impl typst_ide::IdeWorld for ProjectWorld {
     fn upcast(&self) -> &dyn typst::World {
         self
+    }
+
+    /// The packages of Typst Universe (see [`set_universe_packages`]), and
+    /// the ones on this computer: installed in the data directory
+    /// (`@local`...) or downloaded to the cache, so that completion still
+    /// works offline.
+    fn packages(&self) -> &[PackageEntry] {
+        self.packages.get_or_init(|| {
+            let universe = universe_packages();
+            let mut packages: Vec<PackageEntry> = universe.as_deref().unwrap_or_default().to_vec();
+            let mut known: std::collections::HashSet<PackageSpec> =
+                packages.iter().map(|(spec, _)| spec.clone()).collect();
+            let local = self
+                .package_data
+                .iter()
+                .flat_map(|dir| packages_in(dir, is_installed))
+                .chain(packages_in(&self.package_cache, is_cached));
+            for spec in local {
+                if known.insert(spec.clone()) {
+                    packages.push((spec, None));
+                }
+            }
+            packages
+        })
+    }
+
+    /// The files of the project folder, for the completion of paths
+    /// (`image("`, `#include "`...).
+    fn files(&self) -> Vec<FileId> {
+        project_files(&self.root)
     }
 }
 
@@ -985,10 +1161,15 @@ const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 /// Folders under this depth below the project root are not searched for fonts.
 const PROJECT_FONT_MAX_DEPTH: usize = 4;
 
+/// Folders under this depth below the project root are not listed for the
+/// completion of file paths.
+const PROJECT_FILES_MAX_DEPTH: usize = 8;
+
 /// At most this many folder entries are looked at when searching a project
-/// for fonts, so a project opened on a huge folder (or the home directory,
-/// when no project is open) cannot stall a compilation.
-const PROJECT_FONT_MAX_ENTRIES: usize = 10_000;
+/// (for fonts, or for the files completion proposes), so a project opened on
+/// a huge folder (or the home directory, when no project is open) cannot
+/// stall a compilation.
+const PROJECT_SCAN_MAX_ENTRIES: usize = 10_000;
 
 fn is_font_file(path: &Path) -> bool {
     path.extension()
@@ -1000,11 +1181,11 @@ fn is_font_file(path: &Path) -> bool {
         })
 }
 
-/// Font files of a project folder, in a stable (sorted) order. Hidden folders,
-/// `target` and `node_modules` are skipped, and so are symlinks, which could
-/// lead out of the project.
-fn scan_project_fonts(root: &Path) -> Vec<(FontPath, FontInfo)> {
-    let mut fonts = Vec::new();
+/// Calls `visit` on each file of the project folder `root`, in name order,
+/// down to `max_depth` folders below it. Hidden folders, `target` and
+/// `node_modules` are skipped, and so are symlinks, which could lead out of
+/// the project. At most [`PROJECT_SCAN_MAX_ENTRIES`] entries are looked at.
+fn walk_project(root: &Path, max_depth: usize, mut visit: impl FnMut(&Path)) {
     let mut seen = 0;
     let mut stack = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
@@ -1016,8 +1197,8 @@ fn scan_project_fonts(root: &Path) -> Vec<(FontPath, FontInfo)> {
         let mut subdirs = Vec::new();
         for entry in entries {
             seen += 1;
-            if seen > PROJECT_FONT_MAX_ENTRIES {
-                return fonts;
+            if seen > PROJECT_SCAN_MAX_ENTRIES {
+                return;
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -1027,29 +1208,56 @@ fn scan_project_fonts(root: &Path) -> Vec<(FontPath, FontInfo)> {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let skipped = name.starts_with('.') || name == "target" || name == "node_modules";
-                if !skipped && depth < PROJECT_FONT_MAX_DEPTH {
+                if !skipped && depth < max_depth {
                     subdirs.push((path, depth + 1));
                 }
-            } else if kind.is_file() && is_font_file(&path) {
-                let Ok(data) = std::fs::read(&path) else {
-                    continue;
-                };
-                for (index, info) in FontInfo::iter(&data).enumerate() {
-                    let index = index as u32;
-                    fonts.push((
-                        FontPath {
-                            path: path.clone(),
-                            index,
-                        },
-                        info,
-                    ));
-                }
+            } else if kind.is_file() {
+                visit(&path);
             }
         }
         // Depth first, in name order.
         stack.extend(subdirs.into_iter().rev());
     }
+}
+
+/// Font files of a project folder, in a stable (sorted) order (see
+/// [`walk_project`]).
+fn scan_project_fonts(root: &Path) -> Vec<(FontPath, FontInfo)> {
+    let mut fonts = Vec::new();
+    walk_project(root, PROJECT_FONT_MAX_DEPTH, |path| {
+        if !is_font_file(path) {
+            return;
+        }
+        let Ok(data) = std::fs::read(path) else {
+            return;
+        };
+        for (index, info) in FontInfo::iter(&data).enumerate() {
+            let index = index as u32;
+            fonts.push((
+                FontPath {
+                    path: path.to_path_buf(),
+                    index,
+                },
+                info,
+            ));
+        }
+    });
     fonts
+}
+
+/// The files of a project folder that completion proposes (see
+/// [`walk_project`]), hidden files left out.
+fn project_files(root: &Path) -> Vec<FileId> {
+    let mut files = Vec::new();
+    walk_project(root, PROJECT_FILES_MAX_DEPTH, |path| {
+        let hidden = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+        if !hidden && let Ok(vpath) = VirtualPath::virtualize(root, path) {
+            files.push(RootedPath::new(typst::syntax::VirtualRoot::Project, vpath).intern());
+        }
+    });
+    files
 }
 
 /// Runs `f` a second time when its first error is `transient`.
@@ -1066,7 +1274,7 @@ fn retry<T, E>(
 /// Whether a failed download may succeed if tried again at once: a server
 /// error, rate limiting or a dropped connection. A missing package (404) or a
 /// timeout is not retried: the first would fail the same way, the second would
-/// double the wait (see `PACKAGE_DOWNLOAD_TIMEOUT`).
+/// double the wait.
 fn is_transient(error: &ureq::Error) -> bool {
     match error {
         ureq::Error::StatusCode(status) => *status >= 500 || *status == 429,
@@ -1586,12 +1794,13 @@ mod tests {
     }
 
     #[test]
-    fn http_agent_has_a_bounded_global_timeout() {
+    fn package_downloads_are_bounded_in_time() {
         let dir = tempdir().unwrap();
         let (world, _, _) = package_world(dir.path());
+        let timeouts = world.http.config().timeouts();
         assert_eq!(
-            world.http.config().timeouts().global,
-            Some(PACKAGE_DOWNLOAD_TIMEOUT),
+            (timeouts.connect, timeouts.recv_body),
+            (Some(CONNECT_TIMEOUT), Some(BODY_TIMEOUT)),
             "a stalled package download must time out instead of freezing the app"
         );
     }
@@ -2039,5 +2248,176 @@ mod tests {
             b'Z',
             "same-length middle edit with unchanged mtime must not be served stale"
         );
+    }
+
+    #[test]
+    fn the_http_client_times_each_step_and_trusts_the_system_certificates() {
+        let agent = http_agent();
+        let timeouts = agent.config().timeouts();
+        assert_eq!(timeouts.connect, Some(CONNECT_TIMEOUT));
+        assert_eq!(timeouts.recv_response, Some(RESPONSE_TIMEOUT));
+        assert_eq!(timeouts.recv_body, Some(BODY_TIMEOUT));
+        // No budget for the whole request: a slow download may take long.
+        assert_eq!(timeouts.global, None);
+        assert!(matches!(
+            agent.config().tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+    }
+
+    fn spec(text: &str) -> PackageSpec {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_failed_download_is_remembered_for_a_while() {
+        let package = spec("@preview/remembered-failure:1.0.0");
+        let start = Instant::now();
+        let failed: PackageResult<()> = Err(PackageError::NotFound(package.clone()));
+        remember_download(&package, &failed, start);
+        let later = |secs| start + Duration::from_secs(secs);
+        assert_eq!(
+            recent_failure(&package, later(30)),
+            Some(PackageError::NotFound(package.clone()))
+        );
+        assert_eq!(recent_failure(&package, later(61)), None);
+        // A success forgets it.
+        remember_download(&package, &failed, start);
+        remember_download(&package, &Ok(()), start);
+        assert_eq!(recent_failure(&package, later(1)), None);
+    }
+
+    /// A registry on localhost answering 404 to every request, and the number
+    /// of requests it got.
+    fn missing_registry() -> (String, Arc<AtomicU64>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicU64::new(0));
+        let counter = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        (format!("http://{address}"), requests)
+    }
+
+    #[test]
+    fn a_missing_package_is_asked_for_once_a_minute() {
+        let dir = tempdir().unwrap();
+        let (mut world, _, _) = package_world(dir.path());
+        let (registry, requests) = missing_registry();
+        world.registry = registry;
+        let package = spec("@preview/no-such-package-here:1.0.0");
+        let id = RootedPath::new(
+            VirtualRoot::Package(package.clone()),
+            VirtualPath::new("lib.typ").unwrap(),
+        )
+        .intern();
+
+        for _ in 0..3 {
+            world.begin_compile();
+            let error = world.source(id).unwrap_err();
+            assert_eq!(
+                error,
+                FileError::Package(PackageError::NotFound(package.clone()))
+            );
+        }
+        // 404 is not retried, and the next compilations reuse the answer.
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn completion_gets_the_project_files() {
+        let dir = tempdir().unwrap();
+        for file in [
+            "main.typ",
+            "chapters/intro.typ",
+            "img/photo.png",
+            "img/.thumb.png",
+            ".git/config.png",
+            "node_modules/x/y.png",
+            "target/out.png",
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let (world, _) = test_world(dir.path());
+        let mut files: Vec<String> = typst_ide::IdeWorld::files(&world)
+            .into_iter()
+            .filter_map(project_path_of)
+            .collect();
+        files.sort();
+        assert_eq!(files, ["chapters/intro.typ", "img/photo.png", "main.typ"]);
+    }
+
+    #[test]
+    fn completion_gets_universe_and_local_packages() {
+        let dir = tempdir().unwrap();
+        let (mut world, cache, data) = package_world(dir.path());
+        for (root, package, manifest) in [
+            (&data, "local/mylib/0.1.0", true),
+            (&cache, "preview/cetz/0.4.0", true),
+            (&cache, "preview/offline/2.0.0", true),
+            (&cache, "preview/broken/1.0.0", false),
+            (&cache, "preview/odd/not-a-version", true),
+        ] {
+            let path = root.join(package);
+            std::fs::create_dir_all(&path).unwrap();
+            if manifest {
+                std::fs::write(path.join("typst.toml"), "").unwrap();
+            }
+        }
+        let requests = Arc::new(AtomicU64::new(0));
+        let counter = requests.clone();
+        set_universe_request(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let drawing = Some(EcoString::from("Drawing"));
+        set_universe_packages(
+            vec![
+                (spec("@preview/cetz:0.4.0"), drawing.clone()),
+                (spec("@preview/cetz:0.3.0"), drawing.clone()),
+            ],
+            false,
+        );
+
+        world.begin_compile();
+        let mut packages: Vec<(String, Option<EcoString>)> = typst_ide::IdeWorld::packages(&world)
+            .iter()
+            .map(|(spec, description)| (spec.to_string(), description.clone()))
+            .collect();
+        packages.sort();
+        assert_eq!(
+            packages,
+            [
+                ("@local/mylib:0.1.0".to_owned(), None),
+                ("@preview/cetz:0.3.0".to_owned(), drawing.clone()),
+                ("@preview/cetz:0.4.0".to_owned(), drawing.clone()),
+                ("@preview/offline:2.0.0".to_owned(), None),
+            ]
+        );
+        // The list is old: a newer one is asked for, once per compilation.
+        typst_ide::IdeWorld::packages(&world);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        set_universe_packages(vec![(spec("@preview/cetz:0.4.0"), drawing)], true);
+        world.begin_compile();
+        assert_eq!(typst_ide::IdeWorld::packages(&world).len(), 3);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 }

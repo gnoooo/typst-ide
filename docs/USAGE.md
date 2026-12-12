@@ -150,6 +150,13 @@ export next to the new ones.
   symbols, fonts, project files, packages and the labels of the document, with
   their documentation. It opens after `#`, `.`, `@` or `(`, and `Ctrl+Space`
   asks for it anywhere. Hovering a name shows its documentation or its value.
+  In a path, only the files the function reads are listed: the images in
+  `image("`, the `.typ` files in `#include "`, the `.bib` files in
+  `bibliography("`. After `#import "@`, every Typst Universe package is
+  listed, and every version after the `:`. The packages already on the
+  computer are listed too, `@local` ones included, so this works offline. The
+  list of Universe packages is the one of the package browser below, and the
+  first import completed downloads it when it is more than a day old.
 - **Document outline**: `Ctrl+Shift+H` (or **Edit > Document outline**) lists
   the headings of the file. Type to filter, `Enter` to jump.
 - **Search in project**: `Ctrl+Shift+F` (or **Edit > Search in project**)

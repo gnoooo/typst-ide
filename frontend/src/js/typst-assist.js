@@ -36,8 +36,10 @@ export function monacoKind(kind) {
 }
 
 /**
- * Monaco completion list of a backend result.
- * @param {{line: number, column: number, items: Array<{label: string, kind: string, insert: string, detail: string|null}>}|null} result
+ * Monaco completion list of a backend result. An `incomplete` list (more
+ * matches than the backend sends, such as the packages of Typst Universe) is
+ * asked for again as the user types, instead of being filtered by Monaco.
+ * @param {{line: number, column: number, items: Array<{label: string, kind: string, insert: string, detail: string|null}>, incomplete?: boolean}|null} result
  * @param {import('monaco-editor').Position} position
  */
 export function toSuggestions(result, position) {
@@ -53,7 +55,7 @@ export function toSuggestions(result, position) {
         // Keep Typst's order (best first) among equally good matches.
         sortText: String(index).padStart(5, '0'),
     }));
-    return { suggestions };
+    return { suggestions, incomplete: !!result.incomplete };
 }
 
 /** Monaco hover contents of a backend tooltip. */
@@ -98,7 +100,11 @@ export function registerTypstAssist({ getSources, getModel }) {
     monaco.languages.registerCompletionItemProvider('typst', {
         triggerCharacters: TRIGGER_CHARACTERS,
         provideCompletionItems: async (model, position, context) => {
-            const explicit = context.triggerKind === monaco.languages.CompletionTriggerKind.Invoke;
+            // A list already open that asks to be completed waits for a
+            // running compile like Ctrl+Space, instead of closing empty.
+            const { Invoke, TriggerForIncompleteCompletions } = monaco.languages.CompletionTriggerKind;
+            const explicit = context.triggerKind === Invoke
+                || context.triggerKind === TriggerForIncompleteCompletions;
             const result = await request('complete', model, position, { explicit });
             return toSuggestions(result, position);
         },
