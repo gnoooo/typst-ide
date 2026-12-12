@@ -24,6 +24,7 @@ typst-ide = { version = "0.15", default-features = false }
 
 # utils
 time = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 
 [lib]

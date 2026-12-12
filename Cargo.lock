@@ -6113,6 +6113,7 @@ dependencies = [
 name = "typst-as-library"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "comemo",
  "dirs 6.0.0",
  "tar",

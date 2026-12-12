@@ -34,6 +34,8 @@
 - **Editor popups** : the documentation, error and quick fix popups of the first lines are no longer cut by the top of the editor.
 - **Move a folder** : the references to the files of a moved or renamed folder (`#include "chapters/intro.typ"`) are updated again in the editor.
 - **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
+- **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.
+- **Preview speed** : a file already checked for the current compile is served from memory without looking up its path on disk again each time Typst asks for it during that compile.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 
 ### Notes

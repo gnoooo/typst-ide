@@ -114,8 +114,9 @@ pub struct TypstWrapperWorld {
     /// http agent to download packages.
     http: ureq::Agent,
 
-    /// Datetime.
-    time: time::OffsetDateTime,
+    /// Time of the current compilation, with the local UTC offset, so that
+    /// `datetime.today()` is the user's date and not the UTC one.
+    now: chrono::DateTime<chrono::FixedOffset>,
 
     /// Compilation generation, bumped by [`Self::begin_compile`] (and thus by
     /// [`Self::reset_source`]) before every compilation. A cached file is
@@ -123,6 +124,10 @@ pub struct TypstWrapperWorld {
     /// `file()`/`source()` many times during one compilation, and each query
     /// used to `stat` + open + read the file.
     generation: u64,
+
+    /// Number of `resolve_path` calls, to check that the cache spares them.
+    #[cfg(test)]
+    resolve_calls: AtomicU64,
 }
 
 impl TypstWrapperWorld {
@@ -136,7 +141,7 @@ impl TypstWrapperWorld {
             font_store: font_store.clone(),
             source: Source::detached(source),
             overlay: None,
-            time: time::OffsetDateTime::now_utc(),
+            now: local_now(),
             package_cache: package_cache_dir(),
             package_data: package_data_dir(),
             // A bounded global timeout keeps a stalled download from freezing
@@ -148,6 +153,8 @@ impl TypstWrapperWorld {
             ),
             files: Arc::new(Mutex::new(HashMap::new())),
             generation: 0,
+            #[cfg(test)]
+            resolve_calls: AtomicU64::new(0),
         }
     }
 
@@ -166,7 +173,7 @@ impl TypstWrapperWorld {
     /// random `FileId` every call, breaking comemo's ability to do incremental work.
     pub fn reset_source(&mut self, content: &str) {
         self.source.replace(content);
-        self.time = time::OffsetDateTime::now_utc();
+        self.now = local_now();
         self.begin_compile();
     }
 
@@ -181,7 +188,7 @@ impl TypstWrapperWorld {
         } else {
             self.source = Source::new(id, content.to_owned());
         }
-        self.time = time::OffsetDateTime::now_utc();
+        self.now = local_now();
         self.begin_compile();
         Ok(())
     }
@@ -398,6 +405,8 @@ impl TypstWrapperWorld {
     /// `files` lock (holding it across network I/O would freeze preview, PDF
     /// export and click-to-jump, which all wait on that lock).
     fn resolve_path(&self, id: FileId) -> FileResult<PathBuf> {
+        #[cfg(test)]
+        self.resolve_calls.fetch_add(1, Ordering::Relaxed);
         let (root, path) = match id.root() {
             typst::syntax::VirtualRoot::Package(package) => {
                 // Fetching file from package (may download it on first use).
@@ -430,6 +439,11 @@ impl TypstWrapperWorld {
     /// Runs `f` on the up-to-date cache entry of `id`, reading the file from
     /// disk when it is not cached or changed on disk.
     ///
+    /// An entry already validated in this compilation is served before
+    /// resolving its path: `resolve_path` canonicalizes the file and its root
+    /// (and stats package directories), which comemo would otherwise repeat
+    /// for every query of the same file.
+    ///
     /// A cached entry is validated against the disk at most once per
     /// compilation (see `generation`): a `stat` of the file (size + mtime)
     /// must match the fingerprint captured at read time AND its edge sample
@@ -444,8 +458,19 @@ impl TypstWrapperWorld {
         id: FileId,
         f: impl FnOnce(&mut FileEntry) -> FileResult<T>,
     ) -> FileResult<T> {
-        let path = self.resolve_path(id)?;
         let generation = self.generation;
+        {
+            let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = files.get_mut(&id) {
+                if entry.checked == generation {
+                    return f(entry);
+                }
+            }
+        }
+
+        // Not validated yet in this compilation: resolving may download a
+        // package, so it runs without the `files` lock.
+        let path = self.resolve_path(id)?;
         let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
 
         let fresh = match files.get_mut(&id) {
@@ -695,17 +720,35 @@ impl typst::World for TypstWrapperWorld {
     ///
     /// Optionally, a timezone offset is given.
     fn today(&self, offset: Option<typst::foundations::Duration>) -> Option<Datetime> {
-        let time = match offset {
-            Some(dur) => {
-                let td: time::Duration = dur.into();
-                let secs = td.whole_seconds();
-                let utc_offset = time::UtcOffset::from_whole_seconds(secs.try_into().ok()?).ok()?;
-                self.time.checked_to_offset(utc_offset)?
-            }
-            None => self.time,
-        };
-        Some(Datetime::Date(time.date()))
+        today_at(self.now, offset)
     }
+}
+
+/// The current time with the system's UTC offset.
+fn local_now() -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::Local::now().fixed_offset()
+}
+
+/// Date of `now`, in its own (local) offset when `offset` is `None`, like the
+/// Typst CLI, or at the given UTC offset otherwise.
+fn today_at(
+    now: chrono::DateTime<chrono::FixedOffset>,
+    offset: Option<typst::foundations::Duration>,
+) -> Option<Datetime> {
+    use chrono::Datelike;
+    let date = match offset {
+        None => now.date_naive(),
+        Some(duration) => {
+            let seconds = time::Duration::from(duration).whole_seconds();
+            let offset = chrono::FixedOffset::east_opt(seconds.try_into().ok()?)?;
+            now.with_timezone(&offset).date_naive()
+        }
+    };
+    Datetime::from_ymd(
+        date.year(),
+        date.month().try_into().ok()?,
+        date.day().try_into().ok()?,
+    )
 }
 
 fn retry<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
@@ -859,6 +902,20 @@ mod tests {
     }
 
     #[test]
+    fn today_is_the_local_date_not_the_utc_one() {
+        use chrono::TimeZone;
+        // 00:30 in Paris on 12 December is still 11 December in UTC.
+        let paris = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = paris.with_ymd_and_hms(2026, 12, 12, 0, 30, 0).unwrap();
+
+        assert_eq!(today_at(now, None), Datetime::from_ymd(2026, 12, 12));
+        let utc = typst::foundations::Duration::from(time::Duration::ZERO);
+        assert_eq!(today_at(now, Some(utc)), Datetime::from_ymd(2026, 12, 11));
+        let tokyo = typst::foundations::Duration::from(time::Duration::hours(9));
+        assert_eq!(today_at(now, Some(tokyo)), Datetime::from_ymd(2026, 12, 12));
+    }
+
+    #[test]
     fn file_entries_are_re_read_when_disk_content_changes() {
         let dir = tempdir().unwrap();
         let (mut world, img_path) = test_world(dir.path());
@@ -907,6 +964,34 @@ mod tests {
 
         world.begin_compile();
         assert_eq!(&world.file(id).unwrap()[..], b"version-2");
+    }
+
+    #[test]
+    fn path_is_resolved_once_per_compilation() {
+        let dir = tempdir().unwrap();
+        let (mut world, img_path) = test_world(dir.path());
+        std::fs::write(&img_path, b"v1").unwrap();
+        std::fs::write(dir.path().join("chapter.typ"), "= One").unwrap();
+        let img = project_file_id("img.png");
+        let chapter = project_file_id("chapter.typ");
+        let calls = |world: &TypstWrapperWorld| world.resolve_calls.load(Ordering::Relaxed);
+
+        for _ in 0..5 {
+            world.file(img).unwrap();
+            world.source(chapter).unwrap();
+        }
+        assert_eq!(calls(&world), 2, "one resolution per file and compilation");
+
+        world.begin_compile();
+        for _ in 0..5 {
+            world.file(img).unwrap();
+            world.source(chapter).unwrap();
+        }
+        assert_eq!(
+            calls(&world),
+            4,
+            "the next compilation checks each file again"
+        );
     }
 
     #[test]
