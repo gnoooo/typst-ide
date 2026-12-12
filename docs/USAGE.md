@@ -104,6 +104,9 @@ Errors and warnings are underlined in the editor and listed in the compilation
 console (`Ctrl+E`). Each message names its line, and its file when it is not
 the main file. **View > Show console on error** opens it automatically, and
 **View > Ignore errors** lists terms for errors that should not open it.
+Warnings (an unknown font family, for example) do not stop the preview and
+never open the console, and the same list is written there only once.
+A failed export names the file, line and column of each error.
 
 ## Exporting a PDF
 

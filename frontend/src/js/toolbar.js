@@ -137,7 +137,7 @@ function _refreshErrorBadge() {
 
 /**
  * Write a message to the output console
- * @param {'success'|'error'|'info'} type
+ * @param {'success'|'error'|'warning'|'info'} type
  * @param {string} text
  */
 const MAX_LOG_ENTRIES = 200;

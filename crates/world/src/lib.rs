@@ -240,6 +240,10 @@ pub struct ProjectWorld {
     /// used to `stat` + open + read the file.
     generation: u64,
 
+    /// Number of real compilations, counted by [`Self::evict_unused_files`].
+    /// Unlike `generation`, completion and hover requests do not bump it.
+    compiles: u64,
+
     /// Number of `resolve_path` calls, to check that the cache spares them.
     #[cfg(test)]
     resolve_calls: AtomicU64,
@@ -270,6 +274,7 @@ impl ProjectWorld {
             ),
             files: Arc::new(Mutex::new(HashMap::new())),
             generation: 0,
+            compiles: 0,
             #[cfg(test)]
             resolve_calls: AtomicU64::new(0),
         }
@@ -279,24 +284,28 @@ impl ProjectWorld {
     /// again (once each) the next time Typst asks for them.
     pub fn begin_compile(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.evict_unused_files();
         if self.fonts.project_dirty {
             self.fonts.load_project(&self.root);
         }
     }
 
-    /// Drops the cached files no compilation asked for in the last
-    /// [`MAX_UNUSED_COMPILES`] ones, e.g. an image removed from the document,
-    /// so the cache does not grow for as long as the project stays open.
+    /// Call after each compilation of the document (not after a completion or
+    /// a tooltip, which also load the sources): drops the cached files none
+    /// of the last [`MAX_UNUSED_COMPILES`] compilations asked for, e.g. an
+    /// image removed from the document, so the cache does not grow for as
+    /// long as the project stays open.
     ///
     /// A file the document still uses is asked for by every compilation (comemo
     /// checks its memoized results against the world), so it keeps its entry.
-    fn evict_unused_files(&mut self) {
-        let generation = self.generation;
+    pub fn evict_unused_files(&mut self) {
+        self.compiles += 1;
+        let compiles = self.compiles;
         self.files
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|_, entry| generation.wrapping_sub(entry.checked) <= MAX_UNUSED_COMPILES);
+            // `used` is the number of the last compilation that asked for
+            // the file: the ones after it did not.
+            .retain(|_, entry| compiles - entry.used - 1 <= MAX_UNUSED_COMPILES);
     }
 
     /// Makes the font files of the project folder (`.ttf`, `.otf`, `.ttc`,
@@ -420,6 +429,8 @@ struct FileEntry {
     fingerprint: Option<(u64, Option<SystemTime>, u64)>,
     /// Generation in which the entry was last validated against the disk.
     checked: u64,
+    /// Value of `ProjectWorld::compiles` when the entry was last asked for.
+    used: u64,
 }
 
 /// A cached file unused for more compilations than this is dropped (see
@@ -492,6 +503,7 @@ impl FileEntry {
             source_stale: false,
             fingerprint,
             checked,
+            used: 0,
         }
     }
 
@@ -616,6 +628,7 @@ impl ProjectWorld {
             if let Some(entry) = files.get_mut(&id)
                 && entry.checked == generation
             {
+                entry.used = self.compiles;
                 return f(entry);
             }
         }
@@ -660,9 +673,11 @@ impl ProjectWorld {
             }
         }
 
-        f(files
+        let entry = files
             .get_mut(&id)
-            .expect("entry was just validated or inserted"))
+            .expect("entry was just validated or inserted");
+        entry.used = self.compiles;
+        f(entry)
     }
 
     /// Bytes of a project or package file (see [`Self::with_entry`]).
@@ -1300,15 +1315,28 @@ mod tests {
         let kept = project_file_id("kept.typ");
         let cached = |world: &ProjectWorld, id| world.files.lock().unwrap().contains_key(&id);
 
-        world.file(img).unwrap();
-        for _ in 0..MAX_UNUSED_COMPILES {
+        // One compilation uses both files, the next ones only `kept.typ`.
+        let compile = |world: &mut ProjectWorld, files: &[FileId]| {
             world.begin_compile();
-            world.source(kept).unwrap();
+            for &id in files {
+                world.file(id).unwrap();
+            }
+            world.evict_unused_files();
+        };
+        compile(&mut world, &[img, kept]);
+        for _ in 0..MAX_UNUSED_COMPILES {
+            compile(&mut world, &[kept]);
         }
         assert!(cached(&world, img), "still within the limit");
 
-        world.begin_compile();
-        world.source(kept).unwrap();
+        // Completions and tooltips load the sources without compiling: they
+        // do not age the cache.
+        for _ in 0..3 * MAX_UNUSED_COMPILES {
+            world.begin_compile();
+        }
+        assert!(cached(&world, img), "hovers are not compilations");
+
+        compile(&mut world, &[kept]);
         assert!(!cached(&world, img), "unused for too long");
         assert!(cached(&world, kept), "a file used at every compile stays");
         // An evicted file is simply read again.

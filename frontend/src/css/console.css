@@ -58,6 +58,9 @@
 .console-content .log-error {
     color: var(--error-text);
 }
+.console-content .log-warning {
+    color: var(--warning-text);
+}
 .console-content .log-info {
     color: var(--text-muted);
 }

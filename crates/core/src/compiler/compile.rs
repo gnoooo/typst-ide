@@ -489,17 +489,60 @@ pub struct PreviewResult {
     /// `[width, height]` of every page, in pt.
     pub page_sizes: Vec<[f64; 2]>,
     pub jump_pos: Option<JumpPos>,
+    /// Typst's warnings (an unknown font family, an unused label…), which do
+    /// not stop the compile.
+    pub warnings: Vec<DiagnosticInfo>,
     pub timings: CompileTimings,
 }
 
-/// Formats a slice of Typst diagnostics into a single user-facing string
-/// (kept for compile_to_pdf which doesn't need structured output)
-fn format_diagnostics(diagnostics: &[SourceDiagnostic]) -> String {
-    diagnostics
-        .iter()
-        .map(|d| d.message.to_string())
+/// Formats the errors of an export as lines of `file:line:column: message`,
+/// so the message of a failed export says where to look.
+fn format_diagnostics(diagnostics: &[SourceDiagnostic], world: &ProjectWorld) -> String {
+    collect_diagnostics(diagnostics, world)
+        .into_iter()
+        .filter(|d| d.severity == "error")
+        .map(|d| match (d.path, d.line, d.column) {
+            (Some(path), Some(line), Some(column)) => {
+                format!("{path}:{line}:{column}: {}", d.message)
+            }
+            (Some(path), _, _) => format!("{path}: {}", d.message),
+            _ => d.message,
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// [`format_diagnostics`] with the preview world, for the errors found after
+/// its lock was released (PDF conversion).
+fn format_with_preview_world(diagnostics: &[SourceDiagnostic]) -> String {
+    let guard = preview_world_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    match guard.as_ref() {
+        Some((world, _)) => format_diagnostics(diagnostics, world),
+        None => diagnostics
+            .iter()
+            .map(|d| d.message.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// Creation date written in exported PDFs (used when the document does not
+/// set one with `#set document(date: ..)`), in local time like the Typst CLI.
+fn pdf_timestamp() -> Option<typst_pdf::Timestamp> {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    let datetime = typst::foundations::Datetime::from_ymd_hms(
+        now.year(),
+        now.month().try_into().ok()?,
+        now.day().try_into().ok()?,
+        now.hour().try_into().ok()?,
+        now.minute().try_into().ok()?,
+        now.second().try_into().ok()?,
+    )?;
+    let offset_minutes = now.offset().local_minus_utc() / 60;
+    typst_pdf::Timestamp::new_local(datetime, offset_minutes)
 }
 
 /// Converts a Monaco-style cursor (1-based line, 1-based UTF-16 column) to a UTF-8 byte offset
@@ -864,7 +907,7 @@ pub fn compile_to_preview_html<'a>(
     //    `invalidate_preview_file_cache` / `resolve_click` does not stall
     //    behind the whole compile+render pipeline.
     let t_world = Instant::now();
-    let (document, source, jump_pos, world_ms, compile_ms) = {
+    let (document, source, jump_pos, warnings, world_ms, compile_ms) = {
         let mut world_guard = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -882,10 +925,16 @@ pub fn compile_to_preview_html<'a>(
         // there); it is evicted after failed compiles too, which are frequent
         // while typing.
         let t_compile = Instant::now();
-        let output = typst::compile(world as &_).output;
+        let compiled = typst::compile(world as &_);
         typst::comemo::evict(COMEMO_MAX_AGE);
-        let document: PagedDocument =
-            output.map_err(|errors| collect_diagnostics(&errors, world))?;
+        world.evict_unused_files();
+        let warnings = collect_diagnostics(&compiled.warnings, world);
+        // Errors first: the preview shows them, the editor marks both.
+        let document: PagedDocument = compiled.output.map_err(|errors| {
+            let mut diagnostics = collect_diagnostics(&errors, world);
+            diagnostics.extend(warnings.iter().cloned());
+            diagnostics
+        })?;
         let compile_ms = t_compile.elapsed().as_millis() as u64;
         tracing::debug!(
             compile_ms,
@@ -903,7 +952,7 @@ pub fn compile_to_preview_html<'a>(
         let jump_pos =
             cursor.and_then(|(line, col)| jump_for_cursor(&document, &source, line, col));
 
-        (document, source, jump_pos, world_ms, compile_ms)
+        (document, source, jump_pos, warnings, world_ms, compile_ms)
     };
 
     // 3. Hash pages (parallel), publish the document, prerender visible pages.
@@ -965,6 +1014,7 @@ pub fn compile_to_preview_html<'a>(
         page_hashes: page_hashes.iter().map(|h| format!("{h:032x}")).collect(),
         page_sizes,
         jump_pos,
+        warnings,
         timings: CompileTimings {
             world_ms,
             compile_ms,
@@ -1162,9 +1212,9 @@ fn compile_for_export(root: Option<&str>, sources: Sources) -> Result<PagedDocum
         .unwrap_or_else(|p| p.into_inner());
     load_sources(&mut world_guard, root_str, sources)?;
     let (world, _) = world_guard.as_mut().unwrap();
-    typst::compile(world as &_)
-        .output
-        .map_err(|errors| format_diagnostics(&errors))
+    let output = typst::compile(world as &_).output;
+    world.evict_unused_files();
+    output.map_err(|errors| format_diagnostics(&errors, world))
 }
 
 /// Compiles Typst source to raw PDF bytes
@@ -1174,7 +1224,11 @@ pub fn compile_to_pdf<'a>(
     sources: impl Into<Sources<'a>>,
 ) -> Result<Vec<u8>, String> {
     let document = compile_for_export(root, sources.into())?;
-    typst_pdf::pdf(&document, &PdfOptions::default()).map_err(|errors| format_diagnostics(&errors))
+    let options = PdfOptions {
+        timestamp: pdf_timestamp(),
+        ..PdfOptions::default()
+    };
+    typst_pdf::pdf(&document, &options).map_err(|errors| format_with_preview_world(&errors))
 }
 
 /// Image format of a page export.
@@ -1709,6 +1763,91 @@ mod tests {
         let d = &diags[0];
         assert_eq!(d.path.as_deref(), Some("chapters/intro.typ"));
         assert_eq!((d.line, d.column), (Some(4), Some(2)));
+    }
+
+    #[test]
+    fn exported_pdfs_carry_a_creation_date() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let pdf = compile_to_pdf(Some(&root), "Hello").unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        let year = chrono::Local::now().format("D:%Y").to_string();
+        assert!(text.contains("/CreationDate"), "no creation date");
+        assert!(text.contains(&year), "the date is this year's");
+
+        // A date set by the document wins.
+        let pdf = compile_to_pdf(
+            Some(&root),
+            "#set document(date: datetime(year: 2001, month: 2, day: 3))\nHello",
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("D:20010203"));
+    }
+
+    #[test]
+    fn export_errors_say_where_they_are() {
+        let _guard = preview_test_lock();
+        let (_dir, root, main) =
+            multi_file_project("== Intro chapter\nSome text.\n\n#undefined_function()\n");
+        let error = compile_to_pdf(Some(&root), &main).unwrap_err();
+        assert!(
+            error.starts_with("chapters/intro.typ:4:2: "),
+            "unexpected message: {error}"
+        );
+        let error = compile_to_pdf(
+            Some(&root),
+            Sources {
+                main_path: Some("main.typ"),
+                main: "#set text(font: \"No Such Font Xyz\")\nHello #nope",
+                active: None,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("main.typ:2:8: "),
+            "unexpected message: {error}"
+        );
+        assert!(
+            !error.contains("unknown font"),
+            "warnings are left out: {error}"
+        );
+    }
+
+    #[test]
+    fn warnings_are_reported_with_a_successful_preview() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let main = "#set text(font: \"No Such Font Xyz\")\nHello";
+        let result = compile_to_preview_html(Some(&root), main, None, &[])
+            .unwrap_or_else(|_| panic!("an unknown font is only a warning"));
+        let warning = result
+            .warnings
+            .iter()
+            .find(|w| w.message.contains("unknown font family"))
+            .expect("the unknown font is reported");
+        assert_eq!(warning.severity, "warning");
+        assert_eq!(warning.path.as_deref(), Some("main.typ"));
+        assert_eq!(warning.line, Some(1));
+
+        let clean = compile_to_preview_html(Some(&root), "Hello", None, &[])
+            .unwrap_or_else(|_| panic!("compiles"));
+        assert!(clean.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_failed_preview_lists_errors_before_warnings() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let main = "#set text(font: \"No Such Font Xyz\")\nHello #nope";
+        let Err(diags) = compile_to_preview_html(Some(&root), main, None, &[]) else {
+            panic!("`nope` is undefined");
+        };
+        assert_eq!(diags[0].severity, "error");
+        let first_warning = diags.iter().position(|d| d.severity == "warning");
+        let last_error = diags.iter().rposition(|d| d.severity == "error");
+        if let (Some(w), Some(e)) = (first_warning, last_error) {
+            assert!(e < w, "errors come first");
+        }
     }
 
     #[test]

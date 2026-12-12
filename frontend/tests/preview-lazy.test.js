@@ -349,3 +349,49 @@ describe('cursor follow without compiling', () => {
     await vi.waitFor(() => expect(calls('preview_jump')).toHaveLength(1));
   });
 });
+
+describe('warnings', () => {
+  const WARNING = { severity: 'warning', message: 'unknown font family: xyz', path: 'main.typ', line: 1, column: 2 };
+  const ERROR = { severity: 'error', message: 'unknown variable: nope', path: 'main.typ', line: 2, column: 7 };
+
+  async function compileWith(respond) {
+    await setup();
+    await external.setExternalPreview(true);
+    const seen = { diagnostics: [], success: [], error: [] };
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === 'render_preview') return respond();
+      return null;
+    });
+    preview.initPreview({
+      getSource: () => 'Hello',
+      onChange: () => {},
+      preview: document.createElement('div'),
+      frame: document.createElement('iframe'),
+      onDiagnostics: (d) => seen.diagnostics.push(d),
+      onSuccess: (w) => seen.success.push(w),
+      onError: (d, msg) => seen.error.push({ d, msg }),
+    });
+    await vi.waitFor(() => expect(calls('render_preview')).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.success.length + seen.error.length).toBe(1));
+    return seen;
+  }
+
+  it('marks the warnings of a successful compile and passes them on', async () => {
+    const seen = await compileWith(async () => ({ ...layoutOf([H('a')]), warnings: [WARNING] }));
+    expect(seen.diagnostics).toEqual([[WARNING]]);
+    expect(seen.success).toEqual([[WARNING]]);
+  });
+
+  it('accepts a result without warnings', async () => {
+    const seen = await compileWith(async () => layoutOf([H('a')]));
+    expect(seen.diagnostics).toEqual([[]]);
+    expect(seen.success).toEqual([[]]);
+  });
+
+  it('names only the errors of a failed compile, and marks both', async () => {
+    const seen = await compileWith(async () => { throw [ERROR, WARNING]; });
+    expect(seen.diagnostics).toEqual([[ERROR, WARNING]]);
+    expect(seen.error[0].msg).toContain('unknown variable');
+    expect(seen.error[0].msg).not.toContain('unknown font');
+  });
+});

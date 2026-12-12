@@ -27,17 +27,25 @@ pub fn write_atomic<P: AsRef<Path>>(path: P, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         TMP_SEQ.fetch_add(1, Ordering::Relaxed),
     ));
-    let mut tmp = File::create(&tmp_path)?;
-    // The rename replaces the target's inode: carry its permissions over, or a
-    // 0600 file would come back 0644 (and an executable would lose its bit).
-    if let Ok(meta) = std::fs::metadata(target) {
-        tmp.set_permissions(meta.permissions())?;
+    let written = (|| {
+        let mut tmp = File::create(&tmp_path)?;
+        // The rename replaces the target's inode: carry its permissions over, or a
+        // 0600 file would come back 0644 (and an executable would lose its bit).
+        if let Ok(meta) = std::fs::metadata(target) {
+            tmp.set_permissions(meta.permissions())?;
+        }
+        tmp.write_all(bytes)?;
+        tmp.sync_all()?;
+        // no fsync of the parent dir a crash right after the rename may keep
+        // the old file instead of the new one, but never a truncated one
+        std::fs::rename(&tmp_path, target)
+    })();
+    // A failed write (disk full, target turned into a folder...) must not
+    // leave its temporary file next to the user's files.
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
-    tmp.write_all(bytes)?;
-    tmp.sync_all()?;
-    // no fsync of the parent dir a crash right after the rename may keep
-    // the old file instead of the new one, but never a truncated one
-    std::fs::rename(&tmp_path, target)
+    written
 }
 
 #[cfg(test)]
@@ -59,6 +67,22 @@ mod tests {
             1,
             "no .tmp leftover"
         );
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_tmp() {
+        let dir = tempdir().unwrap();
+        // A folder in the way: the final rename fails.
+        let target = dir.path().join("chapter.typ");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inside.txt"), "x").unwrap();
+
+        assert!(write_atomic(&target, b"text").is_err());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("chapter.typ")]);
     }
 
     #[cfg(unix)]

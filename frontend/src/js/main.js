@@ -205,7 +205,11 @@ async function main() {
     onDiagnostics: (diagnostics) => setDiagnostics(diagnostics),
     autoFit: true,
     onZoomChange: updateZoomPreview,
-    onSuccess: () => { writeToConsole("success", t('toast.compile_success')); clearConsoleErrorUnread(); },
+    onSuccess: (warnings) => {
+      writeToConsole("success", t('toast.compile_success'));
+      writeWarnings(warnings);
+      clearConsoleErrorUnread();
+    },
     onError: (diagnostics, msg) => {
       writeToConsole("error", msg);
       const autoShow = document.getElementById("show-console-on-error")?.checked ?? false;
@@ -785,6 +789,17 @@ async function readNativeImagePayload() {
     }
     return null;
   }
+}
+
+// Typst warnings (unknown font family, unused label...) go to the console
+// once: the same list is not written again at every keystroke.
+let _lastWarnings = "";
+function writeWarnings(warnings) {
+  const lines = (Array.isArray(warnings) ? warnings : []).map(formatDiagnostic);
+  const key = lines.join("\n");
+  if (key === _lastWarnings) return;
+  _lastWarnings = key;
+  for (const line of lines) writeToConsole("warning", t("console.warning", { message: line }));
 }
 
 // One-line text of a Typst diagnostic for the console and the preview: the

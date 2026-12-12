@@ -603,6 +603,7 @@
   "workspace.switch_save_error": "La sauvegarde de {name} a échoué : le fichier reste ouvert pour ne rien perdre.",
   "workspace.open_error": "Impossible d'ouvrir {name} : {error}",
   "console.diag_position": "ligne {line}, col {column}",
+  "console.warning": "Avertissement : {message}",
 
   "backend.portal.open_failed": "Impossible d'ouvrir {path} : {error}"
 }

@@ -36,10 +36,14 @@
 - **Editor popups** : the documentation, error and quick fix popups of the first lines are no longer cut by the top of the editor.
 - **Move a folder** : the references to the files of a moved or renamed folder (`#include "chapters/intro.typ"`) are updated again in the editor.
 - **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
+- **Warnings** : Typst's warnings (an unknown font family, for example) were never shown. They are now underlined in yellow in the editor and written once in the console, without stopping the preview.
+- **Export errors** : a failed PDF or image export names the file, line and column of each error, instead of the message alone.
+- **PDF creation date** : exported PDFs carry their creation date (local time), like those of the Typst CLI, unless the document sets one with `#set document(date: ..)`.
+- **Failed saves** : a write that fails (full disk, for example) no longer leaves a `.tmp` file next to the project files.
 - **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.
 - **Preview speed** : a file already checked for the current compile is served from memory without looking up its path on disk again each time Typst asks for it during that compile.
 - **Packages** : a package or version that does not exist on Typst Universe is reported as not found instead of a network error, and is no longer asked for twice. A download that times out is no longer retried, which doubled the wait.
-- **Memory** : files the document stopped using (a removed image, for example) are dropped from memory after 30 compiles instead of staying until the project is closed.
+- **Memory** : files the document stopped using (a removed image, for example) are dropped from memory after 30 compiles instead of staying until the project is closed. Completions and tooltips do not count as compiles.
 - **Interface** : translations completed, dialogs keep the keyboard focus inside them, and menus, buttons and the split handle are labelled for screen readers.
 
 ### Notes

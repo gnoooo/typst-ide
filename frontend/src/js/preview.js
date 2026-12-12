@@ -383,6 +383,7 @@ export function adaptiveThrottleGap(charCount, compileMs = null) {
  * @param {function}          [opts.getSourceLength] Returns char count without full serialization
  * @param {function}          [opts.onSuccess]    Called after a successful compile
  * @param {function}          [opts.onError]      Called with (diagnostics, message) on error
+ *                                                (errors first, then warnings)
  * @param {function}          [opts.onClickRegion] Called with ({ line, column }) when user clicks a text region
  */
 export function initPreview(opts) {
@@ -971,8 +972,9 @@ async function _doCompile(sources, preview, frame, onDiagnostics, getCursor, onZ
             });
             writeMs = Math.round(performance.now() - tWrite);
         }
-        onDiagnostics?.([]);
-        onSuccess?.();
+        const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+        onDiagnostics?.(warnings);
+        onSuccess?.(warnings);
         // Profiling is gated behind a localStorage flag (default off) so
         // successful compiles stay silent in the console. Set
         // `preview-debug=true` in localStorage to enable.
@@ -986,8 +988,11 @@ async function _doCompile(sources, preview, frame, onDiagnostics, getCursor, onZ
     } catch (error) {
         const diagnostics = Array.isArray(error) ? error : [];
         onDiagnostics?.(diagnostics);
-        const msg = diagnostics.length > 0
-            ? diagnostics.map(_opts?.formatDiagnostic ?? formatDiagnostic).join('\n')
+        // The editor marks the warnings too, the message names the errors.
+        const errors = diagnostics.filter(d => d.severity !== 'warning');
+        const shown = errors.length > 0 ? errors : diagnostics;
+        const msg = shown.length > 0
+            ? shown.map(_opts?.formatDiagnostic ?? formatDiagnostic).join('\n')
             : String(error);
         if (isExternalPreviewActive()) {
             window.__TAURI__.event.emit('preview:update', { hasError: true, message: msg });

@@ -602,6 +602,7 @@
   "workspace.switch_save_error": "Saving {name} failed: the file stays open so nothing is lost.",
   "workspace.open_error": "Could not open {name}: {error}",
   "console.diag_position": "line {line}, col {column}",
+  "console.warning": "Warning: {message}",
 
   "backend.portal.open_failed": "Could not open {path}: {error}"
 }
