@@ -42,7 +42,7 @@ crates/core/src/
 | `invalidate_preview_file_cache` | `(Option<&str>)` | Drops one file (or all files) from the preview world's file cache. |
 | `warm_up` | `()` | Compiles an empty document to warm fonts, the standard library and comemo (called once at startup, off the UI thread). |
 | `catch_panic` / `reset_preview_state` | | Runs a closure turning a Typst panic into an error and resets every preview cache, so the next compile starts clean. |
-| `compile_to_pdf` | `(root, content) -> Result<Vec<u8>, String>` | Compiles source to raw PDF bytes. |
+| `compile_to_pdf` | `(root, content, &PdfExport) -> Result<Vec<u8>, PdfExportError>` | Compiles source to raw PDF bytes, with the PDF standards and pages of `PdfExport` (the default: every page, plain PDF). |
 | `create_default_world` / `create_world_with_root` | `(&str)` / `(&str, &str) -> ProjectWorld` | World with the current dir or a custom path as root. |
 
 ### Preview pipeline

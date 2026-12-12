@@ -575,3 +575,20 @@
     font-size: 12px;
     color: var(--text-muted);
 }
+
+/* PDF export options */
+.pdf-options {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.pdf-options-hint {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.pdf-options .config-option-row + .pdf-options-hint {
+    margin-top: -6px;
+}

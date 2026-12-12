@@ -106,13 +106,35 @@ the main file. **View > Show console on error** opens it automatically, and
 **View > Ignore errors** lists terms for errors that should not open it.
 Warnings (an unknown font family, for example) do not stop the preview and
 never open the console, and the same list is written there only once.
-A failed export names the file, line and column of each error.
+A failed export names the file, line and column of each error, with Typst's
+hints on how to fix it.
 
 ## Exporting a PDF
 
 `Ctrl+S` (or the save button, or **File > Export PDF**) exports the main file
 to PDF. The first export asks for a destination, the next ones reuse it.
 **File > Export PDF as...** (`Ctrl+Shift+S`) picks another one.
+
+**File > PDF export options…** changes what the PDF export produces:
+
+- **Archive standard**: PDF/A keeps a document readable in the long term, and
+  some submission portals ask for it. PDF/A-2b is the usual choice. The
+  letter says what is kept: `b` the appearance, `u` text that can also be
+  copied, `a` an accessible document as well. PDF/A-3 also accepts attached
+  files.
+- **PDF/UA-1**: a PDF that screen readers can follow. It needs a title
+  (`#set document(title: [...])`) and an alternative text for each image.
+- **Pages**: only these pages, such as `1-3, 5, 8-` (`8-` runs to the last
+  page, `-3` covers the first three). Empty for every page. An accessible PDF
+  (PDF/UA-1 or a PDF/A level ending in `a`) needs every page.
+
+**Export** saves the options and exports at once, **Save** only saves them.
+The standards are remembered for the project. The pages last until the app
+closes, so a forgotten range cannot cut a later export, and the message of
+each export lists the options it used. When the document does not meet a
+standard, the export fails and the console lists each problem with its file,
+line and a hint. The Typst CLI gives the same result with `--pdf-standard
+a-2b` and `--pages 1-3`.
 
 **File > Export pages as SVG...** and **Export pages as PNG...** write one
 image per page (PNG at 300 dpi). A one-page document keeps the chosen name.

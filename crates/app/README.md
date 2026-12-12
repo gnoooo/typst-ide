@@ -20,7 +20,8 @@ This crate is the desktop application entry point. It bridges the web frontend (
 | `preview_jump(cursor)` | `Option<JumpPos>` | Preview position of the cursor in the last compiled document, without compiling (cursor moves that are not edits). |
 | `resolve_preview_click(source, page, x, y)` | `Option<ClickResult>` | Click in the preview to source position. |
 | `invalidate_file_cache(path?)` | | Evicts a file (or every file) from the preview world. |
-| `export_pdf(source)` | `Result<(), String>` | Compiles to PDF and writes it to the path chosen with `pick_pdf_path`. |
+| `export_pdf(source, mainPath, active, pdf)` | `Result<(), String>` | Compiles to PDF, with the standards and pages of `pdf` (`{standards: ["a-2b"], pages: "1-3"}`), and writes it to the path chosen with `pick_pdf_path`. |
+| `check_pdf_export(pdf)` | `Result<(), String>` | Says why PDF export options cannot be met (bad pages, standards that exclude each other). |
 | `pick_pdf_path()` | `Option<String>` | Opens a native "Save As" dialog filtered to `.pdf` and anchors the export path. |
 
 Images of rendered pages are served by the `typst-img` custom URI scheme (`typst-img://localhost/<hash>`, `http://typst-img.localhost/<hash>` on Windows), content-addressed and cacheable forever; the CSP allows it in `img-src`. A Typst panic in any preview command is caught and reported as a diagnostic instead of closing the app.

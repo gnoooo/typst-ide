@@ -501,12 +501,20 @@ fn format_diagnostics(diagnostics: &[SourceDiagnostic], world: &ProjectWorld) ->
     collect_diagnostics(diagnostics, world)
         .into_iter()
         .filter(|d| d.severity == "error")
-        .map(|d| match (d.path, d.line, d.column) {
-            (Some(path), Some(line), Some(column)) => {
-                format!("{path}:{line}:{column}: {}", d.message)
+        .map(|d| {
+            let mut line = match (d.path, d.line, d.column) {
+                (Some(path), Some(line), Some(column)) => {
+                    format!("{path}:{line}:{column}: {}", d.message)
+                }
+                (Some(path), _, _) => format!("{path}: {}", d.message),
+                _ => d.message,
+            };
+            // A standard's errors say how to fix them in their hints.
+            for hint in d.hints {
+                line.push_str("\n  hint: ");
+                line.push_str(&hint);
             }
-            (Some(path), _, _) => format!("{path}: {}", d.message),
-            _ => d.message,
+            line
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1217,18 +1225,145 @@ fn compile_for_export(root: Option<&str>, sources: Sources) -> Result<PagedDocum
     output.map_err(|errors| format_diagnostics(&errors, world))
 }
 
-/// Compiles Typst source to raw PDF bytes
+/// The choices of a PDF export besides its destination. The default is a
+/// plain PDF of every page, like `typst compile`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct PdfExport {
+    /// Standards the PDF must conform to, named as `typst compile
+    /// --pdf-standard` names them: `a-2b`, `a-3u`, `ua-1`...
+    pub standards: Vec<typst_pdf::PdfStandard>,
+    /// Pages to keep, written as `typst compile --pages` takes them:
+    /// `1-3, 5, 8-`. Empty for every page.
+    pub pages: String,
+}
+
+/// Why a PDF export failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PdfExportError {
+    /// This part of [`PdfExport::pages`] is not a page or a range of pages.
+    Pages(String),
+    /// The standards cannot be met together (Typst's message and hints).
+    Standards(String),
+    /// The pages asked for keep none of the document's pages (their count).
+    NoPages(usize),
+    /// This standard (`PDF/UA-1`) needs a tagged PDF, which Typst cannot
+    /// write for a part of the pages.
+    TaggedPages(String),
+    /// The document has errors, or breaks a standard: one line per error.
+    Document(String),
+}
+
+impl std::fmt::Display for PdfExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pages(part) => write!(f, "not a page or a range of pages: {part}"),
+            Self::Standards(message) | Self::Document(message) => f.write_str(message),
+            Self::NoPages(count) => write!(f, "none of the {count} pages is in the range"),
+            Self::TaggedPages(standard) => {
+                write!(f, "{standard} cannot be met with a part of the pages")
+            }
+        }
+    }
+}
+
+/// Reads a page list such as `1-3, 5, 8-` (`-3` for the first three pages,
+/// `8-` from page 8 to the end). `None` for an empty list: every page.
+fn parse_pages(text: &str) -> Result<Option<typst::layout::PageRanges>, PdfExportError> {
+    let page = |part: &str, number: &str| match number.trim() {
+        "" => Ok(None),
+        number => number
+            .parse::<NonZeroUsize>()
+            .map(Some)
+            .map_err(|_| PdfExportError::Pages(part.to_owned())),
+    };
+    let mut ranges = Vec::new();
+    for part in text.split(',').map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        let range = match part.split_once('-') {
+            Some((start, end)) => {
+                let (start, end) = (page(part, start)?, page(part, end)?);
+                if start.is_none() && end.is_none() || start.zip(end).is_some_and(|(s, e)| s > e) {
+                    return Err(PdfExportError::Pages(part.to_owned()));
+                }
+                start..=end
+            }
+            None => {
+                let number = page(part, part)?;
+                number..=number
+            }
+        };
+        ranges.push(range);
+    }
+    Ok((!ranges.is_empty()).then(|| typst::layout::PageRanges::new(ranges)))
+}
+
+impl PdfExport {
+    /// The Typst options of this export, or why they cannot be met.
+    pub fn options(&self) -> Result<PdfOptions, PdfExportError> {
+        let standards = typst_pdf::PdfStandards::new(&self.standards).map_err(|error| {
+            let mut message = error.message().to_string();
+            for hint in error.hints() {
+                message.push_str("\n  hint: ");
+                message.push_str(hint);
+            }
+            PdfExportError::Standards(message)
+        })?;
+        let page_ranges = parse_pages(&self.pages)?;
+        // Typst tags a PDF for screen readers only when it has every page
+        // (like `typst compile --pages`), and these standards need the tags.
+        if page_ranges.is_some()
+            && let Some(standard) = self.standards.iter().find(|s| needs_tags(**s))
+        {
+            return Err(PdfExportError::TaggedPages(standard_name(*standard)));
+        }
+        Ok(PdfOptions {
+            timestamp: pdf_timestamp(),
+            tagged: page_ranges.is_none(),
+            page_ranges,
+            standards,
+            ..PdfOptions::default()
+        })
+    }
+}
+
+/// Whether `standard` asks for a tagged PDF (the accessible levels).
+fn needs_tags(standard: typst_pdf::PdfStandard) -> bool {
+    use typst_pdf::PdfStandard::*;
+    matches!(standard, Ua_1 | A_1a | A_2a | A_3a)
+}
+
+/// `PDF/A-2b` for `a-2b`, `PDF/UA-1` for `ua-1`.
+fn standard_name(standard: typst_pdf::PdfStandard) -> String {
+    let id = serde_json::to_value(standard)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    match id.split_once('-') {
+        Some((kind, level)) => format!("PDF/{}-{level}", kind.to_uppercase()),
+        None => format!("PDF {id}"),
+    }
+}
+
+/// Compiles Typst source to raw PDF bytes, as `export` asks.
 /// `root` should be the open project directory.
 pub fn compile_to_pdf<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
-) -> Result<Vec<u8>, String> {
-    let document = compile_for_export(root, sources.into())?;
-    let options = PdfOptions {
-        timestamp: pdf_timestamp(),
-        ..PdfOptions::default()
-    };
-    typst_pdf::pdf(&document, &options).map_err(|errors| format_with_preview_world(&errors))
+    export: &PdfExport,
+) -> Result<Vec<u8>, PdfExportError> {
+    let options = export.options()?;
+    let document = compile_for_export(root, sources.into()).map_err(PdfExportError::Document)?;
+    if let Some(ranges) = &options.page_ranges {
+        let count = document.pages().len();
+        if !(0..count).any(|index| ranges.includes_page_index(index)) {
+            return Err(PdfExportError::NoPages(count));
+        }
+    }
+    typst_pdf::pdf(&document, &options)
+        .map_err(|errors| PdfExportError::Document(format_with_preview_world(&errors)))
 }
 
 /// Image format of a page export.
@@ -1769,7 +1904,7 @@ mod tests {
     fn exported_pdfs_carry_a_creation_date() {
         let _guard = preview_test_lock();
         let (_dir, root, _) = multi_file_project("Fine.\n");
-        let pdf = compile_to_pdf(Some(&root), "Hello").unwrap();
+        let pdf = compile_to_pdf(Some(&root), "Hello", &PdfExport::default()).unwrap();
         let text = String::from_utf8_lossy(&pdf);
         let year = chrono::Local::now().format("D:%Y").to_string();
         assert!(text.contains("/CreationDate"), "no creation date");
@@ -1779,6 +1914,7 @@ mod tests {
         let pdf = compile_to_pdf(
             Some(&root),
             "#set document(date: datetime(year: 2001, month: 2, day: 3))\nHello",
+            &PdfExport::default(),
         )
         .unwrap();
         assert!(String::from_utf8_lossy(&pdf).contains("D:20010203"));
@@ -1789,7 +1925,9 @@ mod tests {
         let _guard = preview_test_lock();
         let (_dir, root, main) =
             multi_file_project("== Intro chapter\nSome text.\n\n#undefined_function()\n");
-        let error = compile_to_pdf(Some(&root), &main).unwrap_err();
+        let error = compile_to_pdf(Some(&root), &main, &PdfExport::default())
+            .unwrap_err()
+            .to_string();
         assert!(
             error.starts_with("chapters/intro.typ:4:2: "),
             "unexpected message: {error}"
@@ -1801,8 +1939,10 @@ mod tests {
                 main: "#set text(font: \"No Such Font Xyz\")\nHello #nope",
                 active: None,
             },
+            &PdfExport::default(),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(
             error.starts_with("main.typ:2:8: "),
             "unexpected message: {error}"
@@ -1810,6 +1950,123 @@ mod tests {
         assert!(
             !error.contains("unknown font"),
             "warnings are left out: {error}"
+        );
+    }
+
+    #[test]
+    fn page_lists_read_like_the_typst_cli() {
+        let pages = parse_pages(" 1-3, 5 ,8-,").unwrap().unwrap();
+        let kept: Vec<usize> = (0..10)
+            .filter(|&i| pages.includes_page_index(i))
+            .map(|i| i + 1)
+            .collect();
+        assert_eq!(kept, [1, 2, 3, 5, 8, 9, 10]);
+        let first_two = parse_pages("-2").unwrap().unwrap();
+        assert!(first_two.includes_page_index(1) && !first_two.includes_page_index(2));
+
+        assert!(parse_pages("").unwrap().is_none());
+        assert!(parse_pages(" , ").unwrap().is_none());
+        for bad in ["0", "3-1", "a", "-", "1-2-3", "2 3", "1.5"] {
+            assert_eq!(
+                parse_pages(&format!("1, {bad}")).unwrap_err(),
+                PdfExportError::Pages(bad.to_owned()),
+                "{bad}"
+            );
+        }
+    }
+
+    /// Text of a PDF export of a three-page document.
+    fn exported_text(export: &PdfExport) -> Result<String, PdfExportError> {
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let main = "First page\n#pagebreak()\nSecond page\n#pagebreak()\nThird page";
+        let pdf = compile_to_pdf(Some(&root), main, export)?;
+        Ok(pdf_extract::extract_text_from_mem(&pdf).unwrap())
+    }
+
+    #[test]
+    fn a_pdf_keeps_only_the_pages_asked_for() {
+        let _guard = preview_test_lock();
+        let text = exported_text(&PdfExport {
+            pages: "1, 3-".into(),
+            ..PdfExport::default()
+        })
+        .unwrap();
+        assert!(text.contains("First page") && text.contains("Third page"));
+        assert!(!text.contains("Second page"), "{text}");
+
+        let error = exported_text(&PdfExport {
+            pages: "4-".into(),
+            ..PdfExport::default()
+        })
+        .unwrap_err();
+        assert_eq!(error, PdfExportError::NoPages(3));
+
+        // An archive standard is met by a part of the pages, an accessible
+        // one is not: Typst tags only whole documents.
+        let text = exported_text(&PdfExport {
+            standards: vec![typst_pdf::PdfStandard::A_2b],
+            pages: "2".into(),
+        })
+        .unwrap();
+        assert!(text.contains("Second page") && !text.contains("First page"));
+        let error = PdfExport {
+            standards: vec![typst_pdf::PdfStandard::Ua_1],
+            pages: "2".into(),
+        }
+        .options()
+        .unwrap_err();
+        assert_eq!(error, PdfExportError::TaggedPages("PDF/UA-1".into()));
+        assert_eq!(standard_name(typst_pdf::PdfStandard::A_2a), "PDF/A-2a");
+    }
+
+    #[test]
+    fn pdf_standards_are_enforced() {
+        let _guard = preview_test_lock();
+        let (_dir, root, _) = multi_file_project("Fine.\n");
+        let archive = PdfExport {
+            standards: vec![typst_pdf::PdfStandard::A_2b],
+            ..PdfExport::default()
+        };
+        let pdf = compile_to_pdf(Some(&root), "Hello", &archive).unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("pdfaid:part"));
+
+        // PDF/UA-1 needs a title: Typst says so, with a hint.
+        let accessible = PdfExport {
+            standards: vec![typst_pdf::PdfStandard::Ua_1],
+            ..PdfExport::default()
+        };
+        let PdfExportError::Document(message) =
+            compile_to_pdf(Some(&root), "Hello", &accessible).unwrap_err()
+        else {
+            panic!("a document error");
+        };
+        assert!(message.contains("title"), "{message}");
+        assert!(message.contains("\n  hint: "), "{message}");
+        let titled = "#set document(title: [Report])\n= Report\nHello";
+        assert!(compile_to_pdf(Some(&root), titled, &accessible).is_ok());
+
+        // Two archive standards cannot be met together.
+        let both = PdfExport {
+            standards: vec![typst_pdf::PdfStandard::A_2b, typst_pdf::PdfStandard::A_3b],
+            ..PdfExport::default()
+        };
+        assert!(matches!(
+            both.options().unwrap_err(),
+            PdfExportError::Standards(_)
+        ));
+    }
+
+    #[test]
+    fn pdf_exports_read_typst_standard_names() {
+        let export: PdfExport =
+            serde_json::from_str(r#"{"standards": ["a-3u", "ua-1"], "pages": "2-"}"#).unwrap();
+        assert_eq!(
+            export.standards,
+            [typst_pdf::PdfStandard::A_3u, typst_pdf::PdfStandard::Ua_1]
+        );
+        assert_eq!(
+            serde_json::from_str::<PdfExport>("{}").unwrap(),
+            PdfExport::default()
         );
     }
 

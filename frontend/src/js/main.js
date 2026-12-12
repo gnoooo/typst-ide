@@ -33,6 +33,7 @@ import { openProjectSearch } from "./project-search.js";
 import { openPackageBrowser } from "./package-browser.js";
 import { initUpdateCheck } from "./update-check.js";
 import { initPackageDownloads } from "./package-download.js";
+import { loadPdfExportChoice, pdfExportArgument, describePdfExport, openPdfExportOptions } from "./pdf-export-options.js";
 import { initSpellcheck, isSpellcheckEnabled, setSpellcheckEnabled, getSpellLang, getEffectiveSpellLang, setSpellLang, onSpellSettingsChange, LANG_CHOICES as SPELL_LANGS } from "./spellcheck.js";
 import { openNotepad } from "./notepad.js";
 import { initComments, openCommentBook, insertComment, openKeytagManager } from "./comments/index.js";
@@ -388,6 +389,10 @@ async function main() {
   bindMenuAction("open-project", () => openProject(resetWorkspace));
   bindMenuAction("export-pdf", () => savePdf(editor));
   bindMenuAction("export-pdf-as", () => savePdf(editor, true));
+  bindMenuAction("export-pdf-options", async () => {
+    const result = await openPdfExportOptions(getCurrentProject()?.path ?? null);
+    if (result?.exportNow) await savePdf(editor);
+  });
   bindMenuAction("export-svg", () => exportImages("svg"));
   bindMenuAction("export-png", () => exportImages("png"));
   bindMenuAction("action-undo", () => editor.trigger("", "undo", null));
@@ -824,10 +829,17 @@ async function savePdf(editor, forcePrompt = false) {
       if (!path) return; // user cancelled
       sessionStorage.setItem("pdf-export-path", path);
     }
-    // Always the main file, with the unsaved content of the file in the editor.
-    await invoke("export_pdf", getExportSources());
-    writeToConsole("success", t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
-    showToast('success', t('project.pdf_exported', { path: sessionStorage.getItem("pdf-export-path") }));
+    // Always the main file, with the unsaved content of the file in the
+    // editor, and the standards and pages chosen for the project.
+    const choice = loadPdfExportChoice(getCurrentProject()?.path ?? null);
+    await invoke("export_pdf", { ...getExportSources(), pdf: pdfExportArgument(choice) });
+    const path = sessionStorage.getItem("pdf-export-path");
+    const options = describePdfExport(choice);
+    const message = options
+      ? t('project.pdf_exported_with', { path, options })
+      : t('project.pdf_exported', { path });
+    writeToConsole("success", message);
+    showToast('success', message);
   } catch (err) {
     writeToConsole("error", String(err));
     showToast('error', t('project.pdf_export_error', { error: err }));

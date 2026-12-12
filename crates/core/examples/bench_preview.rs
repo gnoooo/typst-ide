@@ -269,7 +269,9 @@ fn main() {
     let mut size = 0;
     for _ in 0..reps.min(3) {
         let t = Instant::now();
-        size = compile_to_pdf(Some(&root), &base).unwrap().len();
+        size = compile_to_pdf(Some(&root), &base, &Default::default())
+            .unwrap()
+            .len();
         times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     println!(

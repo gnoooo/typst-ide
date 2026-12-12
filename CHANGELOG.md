@@ -13,6 +13,7 @@
 - **Live theme editing** : saving the active theme file, from any editor or a script, applies it at once, without **Reload** in the picker. A file caught half written keeps the previous colors. Contributed by Mordelia.
 - **Project fonts** : the font files of the project folder (`.ttf`, `.otf`, `.ttc`, `.otc`, in a `fonts/` folder for example) are used by the document without being installed, before the system fonts of the same family. A font file added, imported or removed is taken into account at the next compile.
 - **Package downloads** : the first compile that imports a package shows the progress of its download at the bottom right, instead of a preview that seems frozen until it ends.
+- **PDF export options** : **File > PDF export options…** exports to an archive standard (PDF/A-1 to PDF/A-4), makes the PDF accessible to screen readers (PDF/UA-1), or keeps only some pages (`1-3, 5, 8-`). Typst checks the document against the chosen standards and says what to fix. The standards are remembered per project, the pages until the app closes.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 - **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
 
@@ -37,7 +38,7 @@
 - **Move a folder** : the references to the files of a moved or renamed folder (`#include "chapters/intro.typ"`) are updated again in the editor.
 - **Errors you were not told about** : a preview window that cannot open, a failed project search, a configuration import where one section fails (the others are still imported), a file manager or template window that cannot load and a link that cannot open now each show a message.
 - **Warnings** : Typst's warnings (an unknown font family, for example) were never shown. They are now underlined in yellow in the editor and written once in the console, without stopping the preview.
-- **Export errors** : a failed PDF or image export names the file, line and column of each error, instead of the message alone.
+- **Export errors** : a failed PDF or image export names the file, line and column of each error, and Typst's hints on how to fix it, instead of the message alone.
 - **PDF creation date** : exported PDFs carry their creation date (local time), like those of the Typst CLI, unless the document sets one with `#set document(date: ..)`.
 - **Failed saves** : a write that fails (full disk, for example) no longer leaves a `.tmp` file next to the project files.
 - **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.

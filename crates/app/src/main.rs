@@ -286,6 +286,7 @@ fn main() {
             bibliography::delete_bib_source_value,
             export::pick_pdf_path,
             export::export_pdf,
+            export::check_pdf_export,
             misc::set_webview_zoom,
             misc::system_lang,
             i18n::set_language,

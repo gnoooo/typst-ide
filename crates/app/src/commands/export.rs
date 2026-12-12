@@ -1,7 +1,9 @@
 // PDF export commands
 
 use crate::commands::preview::{ActiveFile, sources};
-use typst_ide_core::compiler::{ImageFormat, catch_panic, compile_to_images, compile_to_pdf};
+use typst_ide_core::compiler::{
+    ImageFormat, PdfExport, PdfExportError, catch_panic, compile_to_images, compile_to_pdf,
+};
 
 use crate::commands::project_paths::compile_root;
 use crate::i18n;
@@ -72,8 +74,31 @@ mod tests {
     }
 }
 
+/// The message shown for a failed PDF export.
+fn pdf_error_message(error: PdfExportError) -> String {
+    match error {
+        PdfExportError::Pages(part) => i18n::tf("backend.export.pdf_bad_pages", &[("part", &part)]),
+        PdfExportError::NoPages(count) => i18n::tf(
+            "backend.export.pdf_no_pages",
+            &[("count", &count.to_string())],
+        ),
+        PdfExportError::TaggedPages(standard) => i18n::tf(
+            "backend.export.pdf_tagged_pages",
+            &[("standard", &standard)],
+        ),
+        PdfExportError::Standards(message) | PdfExportError::Document(message) => message,
+    }
+}
+
+/// Checks the options of the PDF export dialog: `Err` says what is wrong.
+#[tauri::command]
+pub fn check_pdf_export(pdf: PdfExport) -> Result<(), String> {
+    pdf.options().map(drop).map_err(pdf_error_message)
+}
+
 /// Compiles `source` (the main file, plus the `active` editor file, see
-/// `render_preview`) to PDF and writes it to the Rust-anchored export path (set by `pick_pdf_path`).
+/// `render_preview`) to PDF, with the standards and pages of `pdf`, and
+/// writes it to the Rust-anchored export path (set by `pick_pdf_path`).
 /// Neither the destination nor the compile root comes from the frontend: a forged invoke cannot
 /// choose where to write, nor widen the read sandbox (the invoke arguments are not consulted).
 /// The root matches the preview's (`compile_root`): the anchored project when one is open,
@@ -84,7 +109,9 @@ pub async fn export_pdf<R: Runtime + 'static>(
     source: String,
     main_path: Option<String>,
     active: Option<ActiveFile>,
+    pdf: Option<PdfExport>,
 ) -> Result<(), String> {
+    let pdf = pdf.unwrap_or_default();
     let dest = {
         let state = app.state::<PdfExportPathState>();
         let anchor = state
@@ -98,8 +125,9 @@ pub async fn export_pdf<R: Runtime + 'static>(
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
         let sources = sources(&main_path, &source, &active);
-        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), sources))
-            .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
+        let bytes = catch_panic(|| compile_to_pdf(root.as_deref(), sources, &pdf))
+            .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))?
+            .map_err(pdf_error_message)?;
         typst_ide_core::fs::write_atomic(dest, &bytes).map_err(|e| e.to_string())
     })
     .await
