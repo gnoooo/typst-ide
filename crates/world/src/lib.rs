@@ -1,3 +1,21 @@
+//! The Typst [`World`](typst::World) of Typst IDE.
+//!
+//! A [`ProjectWorld`] compiles one project folder and stays alive between
+//! compilations, so that comemo can reuse its work at every keystroke:
+//!
+//! - the main file, and the other file shown in the editor, come from the
+//!   editor's unsaved content ([`ProjectWorld::set_main`],
+//!   [`ProjectWorld::set_overlay`]),
+//! - every other project file is read from disk, cached, and checked against
+//!   the disk once per compilation ([`ProjectWorld::begin_compile`]),
+//! - packages are found where the Typst CLI puts them, and `@preview` ones are
+//!   downloaded from Typst Universe ([`set_download_observer`] reports it),
+//! - fonts are the embedded and system ones, plus the project's own font files
+//!   ([`ProjectWorld::load_project_fonts`]).
+//!
+//! It started from tfachmann's `typst-as-library` example (Apache-2.0, see
+//! `LICENSE`).
+
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -5,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use typst::diag::{eco_format, FileError, FileResult, PackageError, PackageResult};
+use typst::diag::{FileError, FileResult, PackageError, PackageResult, eco_format};
 use typst::foundations::{Bytes, Datetime};
 use typst::syntax::package::{PackageSpec, PackageVersion};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath};
@@ -177,8 +195,9 @@ pub fn package_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("typst").join("packages"))
 }
 
-/// Main interface that determines the environment for Typst.
-pub struct TypstWrapperWorld {
+/// The world of one project folder, kept between compilations (see the
+/// crate documentation).
+pub struct ProjectWorld {
     /// Root path to which files will be resolved.
     root: PathBuf,
 
@@ -226,16 +245,18 @@ pub struct TypstWrapperWorld {
     resolve_calls: AtomicU64,
 }
 
-impl TypstWrapperWorld {
-    pub fn new(root: String, source: String) -> Self {
-        let root = PathBuf::from(root);
+impl ProjectWorld {
+    /// A world for the project folder `root`, whose main file holds `source`
+    /// until [`Self::set_main`] names it.
+    pub fn new(root: impl Into<PathBuf>, source: impl Into<String>) -> Self {
+        let root = root.into();
         let font_store = get_fonts();
 
         Self {
             library: LazyHash::new(Library::default()),
             root,
             fonts: Fonts::new(font_store),
-            source: Source::detached(source),
+            source: Source::detached(source.into()),
             overlay: None,
             now: local_now(),
             package_cache: package_cache_dir(),
@@ -279,7 +300,7 @@ impl TypstWrapperWorld {
     }
 
     /// Makes the font files of the project folder (`.ttf`, `.otf`, `.ttc`,
-    /// `.otc`, see [`scan_project_fonts`]) available to the document, before
+    /// `.otc`, see `scan_project_fonts`) available to the document, before
     /// the system fonts. They are scanned at the next compilation, and again
     /// after [`Self::reset_files`] or a [`Self::reset_file`] of a font file.
     pub fn load_project_fonts(&mut self) {
@@ -402,7 +423,7 @@ struct FileEntry {
 }
 
 /// A cached file unused for more compilations than this is dropped (see
-/// [`TypstWrapperWorld::evict_unused_files`]).
+/// [`ProjectWorld::evict_unused_files`]).
 const MAX_UNUSED_COMPILES: u64 = 30;
 
 /// Files up to this size (64 KB, every realistic `.typ` source and small
@@ -530,7 +551,7 @@ impl FileEntry {
     }
 }
 
-impl TypstWrapperWorld {
+impl ProjectWorld {
     /// Resolves the on-disk path of a file id. For packages this may download
     /// and unpack the package, so it must be called without holding the
     /// `files` lock (holding it across network I/O would freeze preview, PDF
@@ -592,10 +613,10 @@ impl TypstWrapperWorld {
         let generation = self.generation;
         {
             let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(entry) = files.get_mut(&id) {
-                if entry.checked == generation {
-                    return f(entry);
-                }
+            if let Some(entry) = files.get_mut(&id)
+                && entry.checked == generation
+            {
+                return f(entry);
             }
         }
 
@@ -794,32 +815,29 @@ impl TypstWrapperWorld {
     }
 }
 
-/// This is the interface we have to implement such that `typst` can compile it.
-///
-/// I have tried to keep it as minimal as possible
-impl typst_ide::IdeWorld for TypstWrapperWorld {
+/// Completion and tooltips (`typst-ide`) use the same world as compilation.
+impl typst_ide::IdeWorld for ProjectWorld {
     fn upcast(&self) -> &dyn typst::World {
         self
     }
 }
 
-impl typst::World for TypstWrapperWorld {
-    /// Standard library.
+impl typst::World for ProjectWorld {
     fn library(&self) -> &LazyHash<Library> {
         &self.library
     }
 
-    /// Metadata about all known Books.
+    /// Project fonts first, then the system and embedded ones (see `Fonts`).
     fn book(&self) -> &LazyHash<FontBook> {
         self.fonts.book()
     }
 
-    /// Accessing the main source file.
     fn main(&self) -> FileId {
         self.source.id()
     }
 
-    /// Accessing a specified source file (based on `FileId`).
+    /// The main and the overlaid files from the editor, the others from the
+    /// cache or the disk.
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.source.id() {
             Ok(self.source.clone())
@@ -830,8 +848,7 @@ impl typst::World for TypstWrapperWorld {
         }
     }
 
-    /// Accessing a specified file (non-file).
-    /// The main file and the overlaid file are served from the editor content,
+    /// Raw bytes of a file (images, data, `read()`). The main file and the overlaid file are served from the editor content,
     /// like their source (e.g. `read("chapter.typ")`).
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.source.id() {
@@ -843,14 +860,11 @@ impl typst::World for TypstWrapperWorld {
         self.file_bytes(id)
     }
 
-    /// Accessing a specified font per index of font book.
     fn font(&self, id: usize) -> Option<Font> {
         self.fonts.font(id)
     }
 
-    /// Get the current date.
-    ///
-    /// Optionally, a timezone offset is given.
+    /// Date of the compilation, local unless an offset is given.
     fn today(&self, offset: Option<typst::foundations::Duration>) -> Option<Datetime> {
         today_at(self.now, offset)
     }
@@ -892,7 +906,7 @@ struct Fonts {
     /// Project fonts followed by the shared ones. `None` while the project
     /// has no font, the shared book being served as it is.
     book: Option<LazyHash<FontBook>>,
-    /// [`TypstWrapperWorld::load_project_fonts`] was called.
+    /// [`ProjectWorld::load_project_fonts`] was called.
     project_enabled: bool,
     /// The project folder must be scanned again before the next compilation.
     project_dirty: bool,
@@ -1133,10 +1147,10 @@ impl Drop for TempPackageDir {
     fn drop(&mut self) {
         // After a successful install the directory was renamed away, so there is
         // nothing left to remove.
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("failed to clear {}: {error}", self.0.display());
-            }
+        if let Err(error) = std::fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("failed to clear {}: {error}", self.0.display());
         }
     }
 }
@@ -1146,8 +1160,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tempfile::tempdir;
-    use typst::syntax::{RootedPath, VirtualPath, VirtualRoot};
     use typst::World;
+    use typst::syntax::{RootedPath, VirtualPath, VirtualRoot};
 
     fn project_file_id(rel: &str) -> FileId {
         RootedPath::new(VirtualRoot::Project, VirtualPath::new(rel).unwrap()).intern()
@@ -1159,22 +1173,22 @@ mod tests {
         dir: &std::path::Path,
         package_cache: &std::path::Path,
         package_data: Option<&std::path::Path>,
-    ) -> TypstWrapperWorld {
-        let mut world = TypstWrapperWorld::new(dir.to_string_lossy().to_string(), "= test".into());
+    ) -> ProjectWorld {
+        let mut world = ProjectWorld::new(dir, "= test");
         world.package_cache = package_cache.to_path_buf();
         world.package_data = package_data.map(Path::to_path_buf);
         world
     }
 
     /// A hermetic world plus the package cache/data directories it uses.
-    fn package_world(dir: &std::path::Path) -> (TypstWrapperWorld, PathBuf, PathBuf) {
+    fn package_world(dir: &std::path::Path) -> (ProjectWorld, PathBuf, PathBuf) {
         let cache = dir.join("cache").join("typst").join("packages");
         let data = dir.join("data").join("typst").join("packages");
         let world = world_with_package_dirs(dir, &cache, Some(&data));
         (world, cache, data)
     }
 
-    fn test_world(dir: &std::path::Path) -> (TypstWrapperWorld, PathBuf) {
+    fn test_world(dir: &std::path::Path) -> (ProjectWorld, PathBuf) {
         let world = world_with_package_dirs(
             dir,
             &dir.join("cache").join("typst").join("packages"),
@@ -1256,7 +1270,7 @@ mod tests {
         std::fs::write(dir.path().join("chapter.typ"), "= One").unwrap();
         let img = project_file_id("img.png");
         let chapter = project_file_id("chapter.typ");
-        let calls = |world: &TypstWrapperWorld| world.resolve_calls.load(Ordering::Relaxed);
+        let calls = |world: &ProjectWorld| world.resolve_calls.load(Ordering::Relaxed);
 
         for _ in 0..5 {
             world.file(img).unwrap();
@@ -1284,7 +1298,7 @@ mod tests {
         std::fs::write(dir.path().join("kept.typ"), "= Kept").unwrap();
         let img = project_file_id("img.png");
         let kept = project_file_id("kept.typ");
-        let cached = |world: &TypstWrapperWorld, id| world.files.lock().unwrap().contains_key(&id);
+        let cached = |world: &ProjectWorld, id| world.files.lock().unwrap().contains_key(&id);
 
         world.file(img).unwrap();
         for _ in 0..MAX_UNUSED_COMPILES {
@@ -1405,11 +1419,7 @@ mod tests {
         let result = retry(
             || {
                 calls += 1;
-                if calls == 1 {
-                    Err(503)
-                } else {
-                    Ok(())
-                }
+                if calls == 1 { Err(503) } else { Ok(()) }
             },
             |status| *status >= 500,
         );

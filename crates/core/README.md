@@ -43,11 +43,11 @@ crates/core/src/
 | `warm_up` | `()` | Compiles an empty document to warm fonts, the standard library and comemo (called once at startup, off the UI thread). |
 | `catch_panic` / `reset_preview_state` | | Runs a closure turning a Typst panic into an error and resets every preview cache, so the next compile starts clean. |
 | `compile_to_pdf` | `(root, content) -> Result<Vec<u8>, String>` | Compiles source to raw PDF bytes. |
-| `create_default_world` / `create_world_with_root` | `(&str)` / `(&str, &str) -> TypstWrapperWorld` | World with the current dir or a custom path as root. |
+| `create_default_world` / `create_world_with_root` | `(&str)` / `(&str, &str) -> ProjectWorld` | World with the current dir or a custom path as root. |
 
 ### Preview pipeline
 
-- **Persistent world** : one `TypstWrapperWorld` per project root is kept between compiles; only the main source is swapped (`Source::replace`, incremental reparse). Imported files are parsed once and checked against the disk once per compile.
+- **Persistent world** : one `ProjectWorld` per project root is kept between compiles; only the main source is swapped (`Source::replace`, incremental reparse). Imported files are parsed once and checked against the disk once per compile.
 - **Memoization** : comemo keeps the results of the last 2 compiles (`COMEMO_MAX_AGE`), evicted after failed compiles too. Each edit of a 300-page document adds ~180 MB of memoized results, so keeping 30 compiles grew the process past 5 GB.
 - **Lazy pages** : a compile hashes every page (`typst_utils::hash128`, in parallel) and returns the layout; SVGs are rendered on demand by `preview_pages` and cached by page hash, so an unchanged page is never rendered twice and an off-screen page is never rendered at all.
 - **Cursor jump** : the glyph under the cursor is matched by span *and* offset inside the span, which puts the jump on the visual line of the cursor (`typst_ide::jump_from_cursor` stops at the first glyph of the text node, lines above). When the cursor is on something that renders nothing (space, empty line, markup, label, math identifier), its ancestors and the nearest leaves are tried, in one pass over the pages. A node rendered several times (a heading in the outline and in running headers) resolves to the occurrence next to the surrounding text.
@@ -115,7 +115,7 @@ Thin wrappers over `std::fs` for reading, writing, creating, deleting, checking 
 | Crate | Purpose |
 |---|---|
 | `typst` | Compiler core |
-| `typst-as-library` | `TypstWrapperWorld` implementation (local crate) |
+| `typst-ide-world` | `ProjectWorld`, the Typst `World` ([`crates/world`](../world)) |
 | `typst-pdf` | PDF rendering |
 | `typst-svg` | SVG rendering (used for preview) |
 | `rayon` | Parallel page hashing and SVG rendering |

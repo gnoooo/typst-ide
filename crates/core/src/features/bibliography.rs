@@ -1324,7 +1324,7 @@ mod tests {
         fs::write(dir.path().join("refs.bib"), &bib).unwrap();
 
         let doc = "#bibliography(\"refs.bib\", style: \"ieee\")\n#cite(<quoted-key>)\n";
-        let world = typst_as_library::TypstWrapperWorld::new(
+        let world = typst_ide_world::ProjectWorld::new(
             dir.path().to_string_lossy().to_string(),
             doc.to_string(),
         );
@@ -2371,7 +2371,7 @@ mod tests {
         fs::write(dir.path().join("refs.bib"), &bib).unwrap();
 
         let doc = "#bibliography(\"refs.bib\", style: \"ieee\")\n#cite(<escaped-key>)\n";
-        let world = typst_as_library::TypstWrapperWorld::new(
+        let world = typst_ide_world::ProjectWorld::new(
             dir.path().to_string_lossy().to_string(),
             doc.to_string(),
         );

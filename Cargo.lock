@@ -826,8 +826,8 @@ dependencies = [
  "tempfile",
  "tracing",
  "typst",
- "typst-as-library",
  "typst-ide",
+ "typst-ide-world",
  "typst-layout",
  "typst-pdf",
  "typst-render",
@@ -6110,24 +6110,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "typst-as-library"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "comemo",
- "dirs 6.0.0",
- "tar",
- "tempfile",
- "time",
- "typst",
- "typst-ide",
- "typst-kit",
- "typst-pdf",
- "ureq",
- "zune-inflate",
-]
-
-[[package]]
 name = "typst-assets"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6219,6 +6201,22 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "typst-ide-world"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "tar",
+ "tempfile",
+ "time",
+ "typst",
+ "typst-ide",
+ "typst-kit",
+ "ureq",
+ "zune-inflate",
 ]
 
 [[package]]

@@ -11,8 +11,8 @@
 use serde::Serialize;
 use typst::World;
 use typst::syntax::{Side, Source};
-use typst_as_library::project_file_id;
 use typst_ide::{CompletionKind, Tooltip};
+use typst_ide_world::project_file_id;
 use typst_layout::PagedDocument;
 
 use super::compile::{
@@ -66,7 +66,7 @@ fn with_source<T>(
     line: u32,
     column: u32,
     wait: bool,
-    f: impl FnOnce(&typst_as_library::TypstWrapperWorld, Option<&PagedDocument>, &Source, usize) -> T,
+    f: impl FnOnce(&typst_ide_world::ProjectWorld, Option<&PagedDocument>, &Source, usize) -> T,
 ) -> Option<T> {
     let root = root.map(str::to_owned).unwrap_or_else(current_dir);
     let cursor_path = sources.cursor_path();

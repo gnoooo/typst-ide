@@ -14,8 +14,8 @@ use typst::World;
 use typst::introspection::PagedPosition;
 use typst::layout::{Frame, FrameItem, Point};
 use typst::syntax::{FileId, LinkedNode, Side, Span, SyntaxKind};
-use typst_as_library::{TypstWrapperWorld, project_file_id, project_path_of};
 use typst_ide::{Jump, jump_from_click};
+use typst_ide_world::{ProjectWorld, project_file_id, project_path_of};
 use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
@@ -105,7 +105,7 @@ impl<'a> From<&'a String> for Sources<'a> {
 /// Loads `sources` into the persistent preview world, creating the world when
 /// there is none yet or when the project root changed.
 pub(super) fn load_sources(
-    slot: &mut Option<(TypstWrapperWorld, String)>,
+    slot: &mut Option<(ProjectWorld, String)>,
     root: String,
     sources: Sources,
 ) -> Result<(), String> {
@@ -153,14 +153,14 @@ fn display_path(id: FileId) -> String {
 
 // ## Persistent world cache ####################################################
 //
-// Keeps the TypstWrapperWorld alive between preview compilations.
+// Keeps the ProjectWorld alive between preview compilations.
 // The world stores a HashMap of already-read files (imports, images, packages),
 // so reusing it avoids redundant disk reads on every keystroke.
 // When the project root changes the world is recreated from scratch.
 
-static PREVIEW_WORLD: OnceLock<Mutex<Option<(TypstWrapperWorld, String)>>> = OnceLock::new();
+static PREVIEW_WORLD: OnceLock<Mutex<Option<(ProjectWorld, String)>>> = OnceLock::new();
 
-pub(super) fn preview_world_cache() -> &'static Mutex<Option<(TypstWrapperWorld, String)>> {
+pub(super) fn preview_world_cache() -> &'static Mutex<Option<(ProjectWorld, String)>> {
     PREVIEW_WORLD.get_or_init(|| Mutex::new(None))
 }
 
@@ -395,7 +395,7 @@ pub(super) fn source_byte_to_line_col(source: &typst::syntax::Source, byte: usiz
 /// resolving each span to a line/column position in the source.
 fn collect_diagnostics(
     diagnostics: &[SourceDiagnostic],
-    world: &TypstWrapperWorld,
+    world: &ProjectWorld,
 ) -> Vec<DiagnosticInfo> {
     diagnostics
         .iter()
@@ -812,13 +812,13 @@ pub fn warm_up() {
 }
 
 /// Creates a default world (paged target) with the given content
-pub fn create_default_world(content: &str) -> TypstWrapperWorld {
-    TypstWrapperWorld::new(current_dir(), content.to_owned())
+pub fn create_default_world(content: &str) -> ProjectWorld {
+    ProjectWorld::new(current_dir(), content.to_owned())
 }
 
 /// Creates a world rooted at a custom path
-pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
-    TypstWrapperWorld::new(root.to_owned(), content.to_owned())
+pub fn create_world_with_root(root: &str, content: &str) -> ProjectWorld {
+    ProjectWorld::new(root.to_owned(), content.to_owned())
 }
 
 /// Compiles Typst source to a preview HTML document
@@ -830,7 +830,7 @@ pub fn create_world_with_root(root: &str, content: &str) -> TypstWrapperWorld {
 ///
 /// ## Performance optimisations
 ///
-/// 1. **Persistent world**: the `TypstWrapperWorld` (which caches imported files,
+/// 1. **Persistent world**: the `ProjectWorld` (which caches imported files,
 ///    package downloads, etc.) is kept alive in a global `Mutex` between calls.
 ///    On the same project root it is reused, only the main source is swapped via
 ///    `reset_source`.  When the root changes the world is recreated from scratch.
@@ -1229,7 +1229,7 @@ pub fn compile_to_images<'a>(
 ///  flow and avoids duplicating the wiring in the test body.)
 #[cfg(test)]
 fn compile(
-    world: &TypstWrapperWorld,
+    world: &ProjectWorld,
     output: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let document = typst::compile(world).output.expect("Error compiling typst");

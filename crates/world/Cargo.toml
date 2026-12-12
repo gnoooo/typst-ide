@@ -1,0 +1,24 @@
+[package]
+name = "typst-ide-world"
+version = "0.1.0"
+edition = "2024"
+description = "The Typst World of Typst IDE: project files, editor buffers, fonts and packages"
+publish = false
+
+[dependencies]
+typst = "0.15"
+typst-ide = { version = "0.15", default-features = false }
+typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
+
+# Downloading and unpacking Typst Universe packages
+ureq = "3.2.0"
+zune-inflate = { version = "0.2", default-features = false, features = ["gzip", "std"] }
+tar = "0.4"
+dirs = "6"
+
+# Date of `datetime.today()`
+time = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+tempfile = "3"

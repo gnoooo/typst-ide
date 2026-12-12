@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 typst = "0.15"
 typst-ide = "0.15"
-typst-as-library = { path = "../typst-as-library" }
+typst-ide-world = { path = "../world" }
 typst-pdf = "0.15"
 typst-svg = "0.15"
 typst-utils = "0.15"

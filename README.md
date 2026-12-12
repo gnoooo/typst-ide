@@ -202,7 +202,7 @@ academic and professional documents.
 
 Thanks as well to **[tfachmann](https://github.com/tfachmann/typst-as-library)**
 for his examples and implementation of Typst's crates, which this project
-started from.
+started from (its Typst World became `crates/world`).
 
 ## License
 

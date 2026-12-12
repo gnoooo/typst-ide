@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/app",
-    "crates/typst-as-library"
+    "crates/world"
 ]
 
 [profile.dev.package."*"]

@@ -209,8 +209,8 @@ pub fn local_versions(name: &str) -> Vec<String> {
         return Vec::new();
     }
     let dirs = [
-        Some(typst_as_library::package_cache_dir()),
-        typst_as_library::package_data_dir(),
+        Some(typst_ide_world::package_cache_dir()),
+        typst_ide_world::package_data_dir(),
     ];
     let mut found: Vec<String> = dirs
         .into_iter()
