@@ -52,7 +52,7 @@
 - **Dependencies** : updated for the latest security advisories, among them the SQLite bundled with `rusqlite` (0.44), `rustls`, `serde_json` and `url`. The CI audit is green again, and runs on `dev` too.
 - **Cleanup** : unused code, translations and dependencies removed (`regex`, `@tailwindcss/cli`, `concurrently`, `esbuild`, `vite-plugin-monaco-editor`), a duplicate copy of the icon font (3.7 MB) dropped from the sources, and the clipboard permissions reduced to reading, the only use.
 - **Licences** : the licences of the bundled libraries, dictionaries and fonts are listed in `THIRD_PARTY_NOTICES.md`, installed with every package. The project licence is GPL-3.0-or-later everywhere, as in `LICENSE`.
-- **Typst World** : the `typst-as-library` crate, which had little left of the example it came from, is now `crates/world` (`typst-ide-world`, type `ProjectWorld`), with its own README and without its outdated examples.
+- **Typst World** : the `typst-as-library` crate, which had little left of the example it came from, is now `crates/world` (`typst-ide-world`, type `ProjectWorld`), under the MIT licence so that other programs can use it. It has options (`ProjectWorld::builder`: fonts, package folders, `sys.inputs`, fixed date, offline), a download observer per world, the Typst Universe index (moved from `core`), two examples and a README for people outside the project.
 - The settings export now includes spell checking, its language and the update check at startup.
 - Symlinks pointing outside the project (a shared assets folder, for example) are no longer readable by Typst.
 

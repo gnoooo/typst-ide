@@ -343,7 +343,7 @@ mod tests {
             .collect();
         packages.push((spec("@preview/cetz:0.4.0"), Some("Drawing".into())));
         packages.push((spec("@preview/cetz:0.3.0"), Some("Drawing".into())));
-        typst_ide_world::set_universe_packages(packages, true);
+        typst_ide_world::universe::set_packages(packages, true);
 
         // Every package, one version each: too many for one list.
         let (labels, incomplete) = complete_in_project(&["main.typ"], "#import \"@\"", 11);
@@ -363,7 +363,7 @@ mod tests {
             labels.contains(&"\"@preview/cetz:0.3.0\"".to_owned()),
             "{labels:?}"
         );
-        typst_ide_world::set_universe_packages(Vec::new(), true);
+        typst_ide_world::universe::set_packages(Vec::new(), true);
     }
 
     #[test]

@@ -2,13 +2,24 @@
 name = "typst-ide-world"
 version = "0.1.0"
 edition = "2024"
-description = "The Typst World of Typst IDE: project files, editor buffers, fonts and packages"
+description = "A Typst World for editors: unsaved buffers, cached project files, fonts, packages with progress, and completion"
+license = "MIT"
+rust-version = "1.92"
+readme = "README.md"
+keywords = ["typst", "world", "editor", "compiler"]
+categories = ["text-processing", "development-tools"]
 publish = false
+
+[features]
+default = ["embedded-fonts"]
+# The fonts that come with Typst (Libertinus Serif, New Computer Modern,
+# DejaVu Sans Mono), built into the binary.
+embedded-fonts = ["typst-kit/embedded-fonts"]
 
 [dependencies]
 typst = "0.15"
 typst-ide = { version = "0.15", default-features = false }
-typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
+typst-kit = { version = "0.15", default-features = false, features = ["scan-fonts"] }
 
 # Downloading and unpacking Typst Universe packages
 ureq = { version = "3.2.0", features = ["platform-verifier"] }
@@ -16,9 +27,15 @@ zune-inflate = { version = "0.2", default-features = false, features = ["gzip", 
 tar = "0.4"
 dirs = "6"
 
+# The Typst Universe index
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
 # Date of `datetime.today()`
 time = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile = "3"
+typst-layout = "0.15"
+typst-pdf = "0.15"

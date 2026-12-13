@@ -206,7 +206,9 @@ started from (its Typst World became `crates/world`).
 
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). The licences of the bundled
+GPL-3.0-or-later, see [LICENSE](LICENSE). The Typst World,
+[`crates/world`](crates/world), is under the MIT licence of its own
+[LICENSE](crates/world/LICENSE), so that other programs can use it. The licences of the bundled
 libraries, dictionaries and fonts are listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
