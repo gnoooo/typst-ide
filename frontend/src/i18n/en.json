@@ -14,6 +14,7 @@
   "menu.search": "Search",
   "menu.replace": "Replace",
   "menu.outline": "Document outline",
+  "menu.format_document": "Format document",
   "menu.search_project": "Search in project",
   "search.title": "Search in project",
   "search.placeholder": "Text to find in the project files",
@@ -521,6 +522,9 @@
   "backend.fs.rename_exists": "Cannot rename: '{path}' already exists.",
 
   "backend.project.no_typ_file": "No .typ file found in this folder.",
+  "backend.format.syntax_error": "The file has syntax errors (underlined in red). Fix them, then format again.",
+  "backend.format.failed": "The formatter could not format this file.",
+  "backend.project.typ_file_missing": "\"{name}\" is not a .typ file of this folder.",
 
   "backend.dialog.select_folder": "Select a folder",
   "backend.dialog.select_files": "Select files",

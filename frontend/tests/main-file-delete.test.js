@@ -63,9 +63,9 @@ describe('main file deletion', () => {
     });
 
     it('context menu hides delete for the main file only', () => {
-        const mainItems = buildContextItems(node('main.typ'), null, li, {});
+        const mainItems = buildContextItems(node('main.typ'), null, li);
         expect(mainItems.some((i) => i.icon === 'delete')).toBe(false);
-        const otherItems = buildContextItems(node('notes.typ'), null, li, {});
+        const otherItems = buildContextItems(node('notes.typ'), null, li);
         expect(otherItems.some((i) => i.icon === 'delete')).toBe(true);
     });
 });

@@ -4,6 +4,7 @@
 mod app_paths;
 mod commands;
 mod i18n;
+mod launch;
 mod portal;
 mod state;
 
@@ -19,6 +20,7 @@ use commands::bibliography;
 use commands::config;
 use commands::db;
 use commands::export;
+use commands::format;
 use commands::fs;
 use commands::misc;
 use commands::packages;
@@ -88,7 +90,16 @@ fn main() {
     // Rendered preview pages reference their images by URL, served below.
     typst_ide_core::compiler::set_preview_image_base(preview::IMAGE_URL_BASE);
 
+    // A `.typ` file or a folder given on the command line (a double-click in
+    // the file manager) is granted like a picked folder, and the main window
+    // opens it once its interface is ready (`take_launch_project`).
+    let launch_project = launch::from_args(std::env::args_os().skip(1));
+    if let Some(project) = &launch_project {
+        fs::register_granted_path(std::path::Path::new(&project.dir));
+    }
+
     tauri::Builder::default()
+        .manage(launch::LaunchState(Mutex::new(launch_project)))
         .register_asynchronous_uri_scheme_protocol(
             preview::IMAGE_SCHEME,
             preview::serve_preview_image,
@@ -240,6 +251,8 @@ fn main() {
             preview::resolve_preview_click,
             preview::complete,
             preview::hover,
+            preview::definition,
+            format::format_document,
             search::search_in_project,
             search::replace_in_project,
             packages::package_index,
@@ -255,6 +268,7 @@ fn main() {
             fs::open_folder_dialog,
             fs::create_project,
             fs::open_project,
+            launch::take_launch_project,
             fs::activate_project,
             fs::read_file,
             fs::save_file,

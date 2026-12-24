@@ -85,7 +85,6 @@ export function initTheme(onThemeChange) {
 
 export function initConsoleToggle() {
     const btn   = document.getElementById('close-console');
-    const panel = document.getElementById('output-console');
     btn?.addEventListener('click', () => hideConsole());
 
     // Menu item

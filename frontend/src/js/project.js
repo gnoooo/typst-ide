@@ -516,9 +516,16 @@ export async function openProject(setEditorContent) {
     }
 }
 
-export async function openProjectFromPath(dirPath, setEditorContent) {
+/**
+ * Open the project of a known folder (history, command line).
+ * @param {string} dirPath
+ * @param {(content: string) => void} setEditorContent
+ * @param {string | null} [typFile] main file (a `.typ` file of the folder), chosen by the backend when absent
+ * @returns {Promise<boolean>} whether the project was opened
+ */
+export async function openProjectFromPath(dirPath, setEditorContent, typFile = null) {
     try {
-        const info = await invoke('open_project', { dirPath });
+        const info = await invoke('open_project', { dirPath, typFile });
         if (!(await loadProject(info, setEditorContent))) return false;
         showToast('success', t('project.opened', { name: info.name }));
         return true;
@@ -526,4 +533,22 @@ export async function openProjectFromPath(dirPath, setEditorContent) {
         showToast('error', t('project.open_error_path', { path: dirPath, error: err }));
         return false;
     }
+}
+
+/**
+ * Open the project given on the command line (a `.typ` file double-clicked in
+ * the file manager, or a folder), if any. The backend hands it out once, so a
+ * reload of the window does not open it again.
+ * @param {(content: string) => void} setEditorContent
+ * @returns {Promise<boolean>} whether a project was opened
+ */
+export async function openLaunchProject(setEditorContent) {
+    let launch = null;
+    try {
+        launch = await invoke('take_launch_project');
+    } catch (err) {
+        console.warn('[launch] cannot read the command line project', err);
+    }
+    if (!launch) return false;
+    return openProjectFromPath(launch.dir, setEditorContent, launch.typ_file ?? null);
 }

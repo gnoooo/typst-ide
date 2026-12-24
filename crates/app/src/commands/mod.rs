@@ -12,6 +12,7 @@ pub mod bibliography;
 pub mod config;
 pub mod db;
 pub mod export;
+pub mod format;
 pub mod fs;
 pub mod misc;
 pub mod packages;

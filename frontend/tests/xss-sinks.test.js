@@ -66,7 +66,7 @@ describe('XSS: bibliography source list (sources.js, real code)', () => {
   };
 
   it('leaves hostile .bib values inert (rendered via openSources)', async () => {
-    const { dom, doc, invoke } = setupDom();
+    const { doc, invoke } = setupDom();
     invoke.mockImplementation(async (cmd) => (cmd === 'parse_bib_file' ? [entry] : null));
     const { openSources } = await import('../src/js/bibliography/sources.js');
     await openSources('test.bib');
@@ -151,7 +151,7 @@ describe('XSS: history builder (history.js, real code)', () => {
 
 describe('XSS: notepad viewNote preview (notepad.js, real code)', () => {
   it('renders note title and content as plain text', async () => {
-    const { dom, doc } = setupDom();
+    const { doc } = setupDom();
     const { viewNote } = await import('../src/js/notepad.js');
     await viewNote({
       id: 'n1',
@@ -173,7 +173,7 @@ describe('XSS: notepad viewNote preview (notepad.js, real code)', () => {
 
 describe('XSS: STRUCT_ELEMENTS font-family interpolation (structures.js)', () => {
   it('builds every structure modal without executing the mocked font value', async () => {
-    const { dom, doc } = setupDom();
+    const { doc } = setupDom();
     const { STRUCT_ELEMENTS } = await import('../src/js/structures.js');
     const { closeTopModal } = await import('../src/js/modal.js');
 

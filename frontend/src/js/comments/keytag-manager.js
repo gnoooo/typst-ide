@@ -107,13 +107,13 @@ export function openKeytagManager() {
     close();
   }
 
-  const { close } = openModal({
+  openModal({
     title: t('comment.manager_title'),
     body,
     width: window.innerWidth < 1000 ? '85%' : '60%',
     buttons: [
       { label: t('modal.cancel'), primary: false, onClick: (c) => c() },
-      { label: t('comment.reset'), primary: false, onClick: async (c) => {
+      { label: t('comment.reset'), primary: false, onClick: async () => {
         const ok = await showConfirm({
           title: t('comment.reset_confirm_title'),
           message: t('comment.reset_confirm_message'),

@@ -36,6 +36,13 @@ the Typst CLI or on Typst.app.
 
 - **Project history** (orange button): search, open, rename or remove recent
   projects. A project whose folder moved can be relocated.
+- **From the file manager**: a double-click on a `.typ` file (or **Open
+  with > Typst IDE**) opens its folder as the project, with that file as the
+  main file. The same works from a terminal, with a file or a folder:
+  `typst-ide report.typ`, `typst-ide ~/thesis`. In the Flatpak, the file
+  manager shares only the file itself with the app, so images and chapters
+  next to it cannot be read: open the folder with **Open a project** for
+  those.
 - **Project files** (folder button, or **Edit > Manage project files**): browse
   the folder, create, rename, move, import and delete files. Moving or
   renaming a file updates the open editors.
@@ -157,6 +164,23 @@ export next to the new ones.
   computer are listed too, `@local` ones included, so this works offline. The
   list of Universe packages is the one of the package browser below, and the
   first import completed downloads it when it is more than a day old.
+- **Go to definition**: `F12`, `Ctrl+click` or right-click > **Go to
+  Definition** on a name jumps to where it is defined, in the file or in the
+  project file it is imported from. On a `@label` reference, it jumps to the
+  labelled heading or figure (once the document has compiled), and on the
+  path of an `#include` or `#import`, it opens that file. The functions of
+  Typst and of packages have no project file to open: hover them for their
+  documentation. `Alt+F12` shows the definition in a read-only peek view.
+- **Format document**: `Shift+Alt+F` (or **Edit > Format document**, or
+  right-click > **Format Document**) formats the file with
+  [typstyle](https://github.com/typstyle-rs/typstyle), the formatter of the
+  Typst community. The code is spaced and indented, long calls are cut over
+  several lines at 80 columns, and import lists are sorted. The text itself
+  is left as written. The indentation is the one of the editor: 2 spaces, or
+  the one a file already uses (4 spaces, for example). A file with syntax
+  errors is not formatted, fix them first. After a `// @typstyle off`
+  comment, the next element is left as it is. `Ctrl+Z` undoes the whole
+  formatting.
 - **Document outline**: `Ctrl+Shift+H` (or **Edit > Document outline**) lists
   the headings of the file. Type to filter, `Enter` to jump.
 - **Search in project**: `Ctrl+Shift+F` (or **Edit > Search in project**)
@@ -240,6 +264,8 @@ Flatpak, AUR, deb and rpm packages are updated by their package manager.
 | `Ctrl+Shift+S` | export the PDF, always asking where |
 | `Ctrl+R` | compile now |
 | `Ctrl+Space` | autocompletion |
+| `F12`, `Ctrl+click` | go to definition |
+| `Shift+Alt+F` | format the document |
 | `Ctrl+Shift+F` | search and replace in the project files |
 | `Ctrl+Shift+H` | document outline |
 | `Ctrl+.` | spelling suggestions on an underlined word |

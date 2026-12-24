@@ -74,7 +74,7 @@ describe('summary and import line', () => {
     it('counts and marks an offline copy', () => {
         expect(importLine('a', '1.2.3')).toBe('#import "@preview/a:1.2.3": *');
         expect(summary({ stale: false }, 4, 4)).toBe('packages.count_all:{"total":4}');
-        expect(summary({ stale: true, fetched_at: 0 }, 2, 9)).toMatch(/^packages.count:\{"shown":2,"total":9\}  ·  packages.stale/);
+        expect(summary({ stale: true, fetched_at: 0 }, 2, 9)).toMatch(/^packages.count:\{"shown":2,"total":9\} {2}· {2}packages.stale/);
     });
 });
 

@@ -201,7 +201,7 @@ export async function updateEditorReferences(map) {
   }
 }
 
-export async function handleReplace(relPath, container) {
+export async function handleReplace(relPath) {
   const project = getCurrentProject();
   if (!project) return;
 
@@ -316,7 +316,7 @@ export async function handleMoveTo(relPath, container) {
   });
 }
 
-export async function handleDelete(relativePath, li, row, container) {
+export async function handleDelete(relativePath, li) {
   const project = getCurrentProject();
   if (!project) return;
 

@@ -1,0 +1,54 @@
+# Dependency updates, once a month, grouped so that each ecosystem opens one
+# pull request (two for Rust: Typst apart, since a new Typst version needs code
+# changes and a new version of crates/world).
+#
+# A pull request that changes Cargo.lock or package-lock.json stays red until
+# the Flatpak sources and the third-party notices follow. See "Dependency
+# updates" in docs/DEVELOPMENT.md.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      typst:
+        patterns:
+          - "typst*"
+      rust-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: dev
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      frontend-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    # Pinned to the branch of one Rust version (1.98.1 like the release
+    # container, 1.92.0 for the World's minimum): bumped by hand with them.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
+    groups:
+      github-actions:
+        patterns:
+          - "*"

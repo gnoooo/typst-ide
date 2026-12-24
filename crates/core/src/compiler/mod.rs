@@ -8,7 +8,9 @@ pub use compile::{
     create_world_with_root, invalidate_preview_file_cache, preview_image, preview_jump,
     preview_pages, reset_preview_state, resolve_click, set_preview_image_base, warm_up,
 };
-pub use ide::{CompletionItem, Completions, HoverInfo, complete_at, hover_at};
+pub use ide::{
+    CompletionItem, Completions, DefinitionTarget, HoverInfo, complete_at, definition_at, hover_at,
+};
 
 /// Serializes the tests that use the process-global preview state
 /// (`PREVIEW_WORLD`, `LAST_DOCUMENT`, the SVG cache): the harness runs tests in

@@ -18,6 +18,7 @@
  *   Ctrl+0          : Zoom reset
  */
 
+import * as monaco from "monaco-editor";
 import { addTranslatedAction } from "./editor-actions.js";
 import { toggleConsole } from "./toolbar.js";
 import { isToggleConsoleShortcut, isPlainTextField } from "./shortcut-keys.js";

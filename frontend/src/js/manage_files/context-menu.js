@@ -12,12 +12,12 @@ export function attachRowContextMenu(row, node, container, li) {
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const items = buildContextItems(node, container, li, row);
+    const items = buildContextItems(node, container, li);
     if (items.length > 0) showContextMenu(e.clientX, e.clientY, items);
   });
 }
 
-export function buildContextItems(node, container, li, row) {
+export function buildContextItems(node, container, li) {
   const items = [];
   const isMain = isMainSourceFile(node.relative_path);
 
@@ -26,7 +26,7 @@ export function buildContextItems(node, container, li, row) {
   }
 
   if (!node.is_dir) {
-    items.push({ label: t('file.replace'), icon: "swap_horiz", action: () => handleReplace(node.relative_path, container) });
+    items.push({ label: t('file.replace'), icon: "swap_horiz", action: () => handleReplace(node.relative_path) });
     const imageExts = ["png", "jpg", "jpeg", "gif", "svg", "webp"];
     if (imageExts.includes(node.extension)) {
       items.push({
@@ -64,7 +64,7 @@ export function buildContextItems(node, container, li, row) {
   items.push({ label: t('file.reveal'), icon: "folder_open", action: () => handleReveal(node.relative_path) });
   if (!isMain) {
     items.push({ kind: "sep" });
-    items.push({ label: t('modal.delete'), icon: "delete", danger: true, action: () => handleDelete(node.relative_path, li, row, container) });
+    items.push({ label: t('modal.delete'), icon: "delete", danger: true, action: () => handleDelete(node.relative_path, li) });
   }
 
   return items;

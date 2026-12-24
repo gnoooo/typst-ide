@@ -50,6 +50,13 @@ export function createEditor(container) {
         wordWrap: 'on',
         automaticLayout: true,
         lineNumbersMinChars: 4,
+        // 2 spaces, like the Typst documentation and typstyle (Format
+        // Document follows the editor). Monaco applies it to every model
+        // created afterwards, and a file already indented otherwise keeps
+        // its own indentation (detectIndentation).
+        tabSize: 2,
+        insertSpaces: true,
+        detectIndentation: true,
         contextmenu: true,
         copyWithSyntaxHighlighting: false,
         // Hovers, suggestions and quick fixes may overflow the editor (the

@@ -646,3 +646,96 @@ fn system_lang_from_env() {
     assert_eq!(fr("   "), "en");
     assert_eq!(none(), "en");
 }
+
+// Go to definition runs in the anchored project root, with the chapter shown
+// in the editor: a name imported from another project file resolves to it,
+// in the JSON the Monaco provider reads.
+#[test]
+fn definition_resolves_in_the_anchored_project() {
+    let _guard = preview_test_lock();
+    let app = mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("utils.typ"), "#let helper = 1").unwrap();
+    crate::commands::fs::set_project_root(app.handle(), dir.path());
+
+    let target = tauri::async_runtime::block_on(crate::commands::preview::definition(
+        app.handle().clone(),
+        "#include \"chapter.typ\"".into(),
+        Some("main.typ".into()),
+        Some(crate::commands::preview::ActiveFile {
+            path: "chapter.typ".into(),
+            content: "#import \"utils.typ\": helper\n#helper".into(),
+        }),
+        serde_json::from_value(serde_json::json!({ "lineNumber": 2, "column": 4 })).unwrap(),
+    ))
+    .expect("the definition of `helper`");
+    assert_eq!(
+        serde_json::to_value(&target).unwrap(),
+        serde_json::json!({
+            "path": "utils.typ", "line": 1, "column": 6, "end_line": 1, "end_column": 12,
+        })
+    );
+}
+
+// Links leave the app through the opener plugin: https only, with the default
+// browser, and from the main window only. Checked through the real IPC and
+// the app's own capabilities (`generate_context!`), never with a link it would
+// accept: the mock app would really open it.
+#[test]
+fn opener_takes_only_https_links_from_the_main_window() {
+    let app = mock_builder()
+        .plugin(tauri_plugin_opener::init())
+        .build(tauri::generate_context!())
+        .unwrap();
+    let window = |label: &str| {
+        app.get_webview_window(label).unwrap_or_else(|| {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap()
+        })
+    };
+    let refused = |label: &str, url: &str, with: Option<&str>| -> String {
+        let request = tauri::webview::InvokeRequest {
+            cmd: "plugin:opener|open_url".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "url": url, "with": with })),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        };
+        match tauri::test::get_ipc_response(&window(label), request) {
+            Ok(_) => panic!("{url} must not be opened from the {label} window"),
+            Err(error) => error.to_string(),
+        }
+    };
+
+    // The main window may call the opener, whose scope refuses all but https,
+    // and any program other than the default browser.
+    for url in [
+        "http://typst.app",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "smb://host/share",
+    ] {
+        let error = refused("main", url, None);
+        assert!(error.contains("Not allowed to open url"), "{url}: {error}");
+    }
+    let error = refused("main", "https://typst.app", Some("sh"));
+    assert!(error.contains("Not allowed to open url"), "{error}");
+
+    // The preview and tutorial windows may not call it at all.
+    for label in ["preview", "tutorial"] {
+        let error = refused(label, "https://typst.app", None);
+        assert!(
+            error.contains("opener.open_url not allowed on window"),
+            "{label}: {error}"
+        );
+    }
+}

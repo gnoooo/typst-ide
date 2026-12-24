@@ -358,8 +358,9 @@ pub struct ProjectInfo {
     content: String,
 }
 
-/// Opens an existing project directory: finds a `.typ` file (preferring
-/// `main.typ` when present) and returns its content.
+/// Opens an existing project directory and returns its main file and content.
+/// The main file is `typ_file` when given (a `.typ` file opened from the file
+/// manager), else a `.typ` file of the folder, `main.typ` when present.
 ///
 /// Does all validation/IO but does NOT change the anchored project root: the
 /// frontend must be able to flush the previous project's pending autosave
@@ -369,29 +370,13 @@ pub struct ProjectInfo {
 pub async fn open_project<R: tauri::Runtime + 'static>(
     app: tauri::AppHandle<R>,
     dir_path: String,
+    typ_file: Option<String>,
 ) -> Result<ProjectInfo, String> {
     let dir = std::path::PathBuf::from(&dir_path);
     ensure_project_dir_allowed(&app, &dir)?;
-    let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
-    let mut typ_paths: Vec<std::path::PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "typ"))
-        .collect();
-    // `read_dir` order is unspecified; opening the same project twice must
-    // yield the same file. `main.typ` is the Typst convention, fall back to
-    // the first `.typ` in alphabetical order.
-    let typ_path = if let Some(i) = typ_paths
-        .iter()
-        .position(|p| p.file_name().is_some_and(|n| n == "main.typ"))
-    {
-        Some(typ_paths.remove(i))
-    } else {
-        typ_paths.sort();
-        typ_paths.into_iter().next()
-    };
-    let Some(typ_path) = typ_path else {
-        return Err(i18n::t("backend.project.no_typ_file"));
+    let typ_path = match typ_file {
+        Some(name) => chosen_typ_file(&dir, &name)?,
+        None => main_typ_file(&dir)?,
     };
 
     let content = std::fs::read_to_string(&typ_path).map_err(|e| e.to_string())?;
@@ -412,6 +397,45 @@ pub async fn open_project<R: tauri::Runtime + 'static>(
         typ_file,
         content,
     })
+}
+
+/// `name` as the main file of `dir`: a `.typ` file directly in the folder,
+/// never a path that could lead elsewhere.
+fn chosen_typ_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    validate_name_segment(name)?;
+    let path = dir.join(name);
+    let is_typ = Path::new(name).extension().is_some_and(|ext| ext == "typ");
+    if !is_typ || !path.is_file() {
+        return Err(i18n::tf(
+            "backend.project.typ_file_missing",
+            &[("name", name)],
+        ));
+    }
+    Ok(path)
+}
+
+/// The main file of a folder opened without one: `main.typ`, the Typst
+/// convention, else the first `.typ` file in alphabetical order.
+fn main_typ_file(dir: &Path) -> Result<PathBuf, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut typ_paths: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "typ"))
+        .collect();
+    // `read_dir` order is unspecified; opening the same project twice must
+    // yield the same file. `main.typ` is the Typst convention, fall back to
+    // the first `.typ` in alphabetical order.
+    let typ_path = if let Some(i) = typ_paths
+        .iter()
+        .position(|p| p.file_name().is_some_and(|n| n == "main.typ"))
+    {
+        Some(typ_paths.remove(i))
+    } else {
+        typ_paths.sort();
+        typ_paths.into_iter().next()
+    };
+    typ_path.ok_or_else(|| i18n::t("backend.project.no_typ_file"))
 }
 
 /// Anchors the project root after the frontend flushed the previous project's
@@ -918,6 +942,7 @@ mod tests {
         let info = tauri::async_runtime::block_on(super::open_project(
             app.handle().clone(),
             other.to_string_lossy().into_owned(),
+            None,
         ))
         .expect("a folder with a .typ file must open");
         assert_eq!(info.content, "other content");
@@ -961,6 +986,7 @@ mod tests {
         let result = tauri::async_runtime::block_on(super::open_project(
             app.handle().clone(),
             broken.to_string_lossy().into_owned(),
+            None,
         ));
         assert!(result.is_err(), "a folder without `.typ` must fail to open");
         assert_eq!(
@@ -968,6 +994,45 @@ mod tests {
             anchored,
             "a failed open must leave the previous project root anchored"
         );
+    }
+
+    #[test]
+    fn open_project_uses_the_given_typ_file_as_main_file() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("main.typ"), "main").unwrap();
+        std::fs::write(project.join("chapter.typ"), "chapter").unwrap();
+        std::fs::write(project.join("notes.txt"), "notes").unwrap();
+        std::fs::write(dir.path().join("outside.typ"), "outside").unwrap();
+        super::register_granted_path(&project);
+
+        let open = |typ_file: Option<&str>| {
+            tauri::async_runtime::block_on(super::open_project(
+                app.handle().clone(),
+                project.to_string_lossy().into_owned(),
+                typ_file.map(str::to_owned),
+            ))
+        };
+
+        let info = open(Some("chapter.typ")).expect("a .typ file of the folder opens");
+        assert_eq!(
+            (info.typ_file.as_str(), info.content.as_str()),
+            ("chapter.typ", "chapter")
+        );
+        assert_eq!(open(None).unwrap().typ_file, "main.typ");
+
+        // Only a `.typ` file directly in the folder: never another file or a path.
+        for refused in [
+            "notes.txt",
+            "missing.typ",
+            "../outside.typ",
+            "sub/chapter.typ",
+            "",
+        ] {
+            assert!(open(Some(refused)).is_err(), "{refused:?} must be refused");
+        }
     }
 
     #[cfg(unix)]

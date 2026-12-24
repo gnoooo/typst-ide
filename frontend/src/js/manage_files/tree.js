@@ -205,7 +205,7 @@ function renderFolder(node, allFiles, depth, container, li) {
     e.stopPropagation();
     handleReveal(node.relative_path);
   }));
-  actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li, row, container)));
+  actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li)));
   actions.style.visibility = "hidden";
   actions.style.pointerEvents = "none";
 
@@ -301,14 +301,14 @@ function renderFile(node, allFiles, depth, container, li) {
   }
   actions.appendChild(createButton("swap_horiz", t('file.replace'), (e) => {
     e.stopPropagation();
-    handleReplace(node.relative_path, container);
+    handleReplace(node.relative_path);
   }));
   actions.appendChild(createButton("folder_open", t('file.reveal'), (e) => {
     e.stopPropagation();
     handleReveal(node.relative_path);
   }));
   if (!isMainSourceFile(node.relative_path)) {
-    actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li, row, container)));
+    actions.appendChild(createButton("delete", t('modal.delete'), () => handleDelete(node.relative_path, li)));
   }
   actions.style.visibility = "hidden";
   actions.style.pointerEvents = "none";

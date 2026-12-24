@@ -557,7 +557,7 @@ export const STRUCT_ELEMENTS = [
           img.src = dataUrl;
           img.style.display = '';
           empty.style.display = 'none';
-        } catch (error) {
+        } catch {
           img.style.display = 'none';
           empty.style.display = '';
         }
@@ -623,7 +623,6 @@ export const STRUCT_ELEMENTS = [
         </div>
       `;
 
-      const { invoke } = window.__TAURI__.core;
       const pathInput = body.querySelector('#structures-figure-input-path');
       if (pathInput) {
         pathInput.addEventListener('input', () => {

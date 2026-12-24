@@ -80,20 +80,6 @@ describe('commentSpansFromText (regex fallback)', () => {
 // ## commentSpansFromTokens #################################################
 
 describe('commentSpansFromTokens (Monaco tokens)', () => {
-  // Synthetic token line helper: `span(texts, types)` builds Token[][] where
-  // each entry covers the whole line (offset 0) or empty line.
-  const line = (text, types) => {
-    const toks = [];
-    let offset = 0;
-    for (let i = 0; i < types.length; i++) {
-      // Each simulated token covers one "word"; keep offsets consistent with
-      // the real text only when the test cares about columns.
-      toks.push({ offset, type: types[i] });
-      offset += 3;
-    }
-    return toks;
-  };
-
   it('merges a multi-line block comment into one span', () => {
     const text = '/* a\nb */';
     const tokens = [

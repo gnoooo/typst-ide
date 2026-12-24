@@ -20,14 +20,6 @@
     "core:window:allow-close",
     "core:window:allow-destroy",
     "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-read-image",
-    {
-      "identifier": "opener:allow-open-url",
-      "allow": [
-        {
-          "url": "https://**"
-        }
-      ]
-    }
+    "clipboard-manager:allow-read-image"
   ]
 }

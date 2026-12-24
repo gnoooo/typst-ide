@@ -26,5 +26,5 @@ export function escapeTypstString(text) {
 // open or close a different syntax group (# code, [ ] delims, * _ emphasis,
 // $ math, ` raw, @ refs, \ escape).
 export function escapeTypstContent(text) {
-  return String(text).replace(/[#\[\]*_`$@\\]/g, "\\$&");
+  return String(text).replace(/[#[\]*_`$@\\]/g, "\\$&");
 }

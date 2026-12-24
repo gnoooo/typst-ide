@@ -1,6 +1,7 @@
-//! Editor assistance from `typst-ide`: autocompletion and hover tooltips.
+//! Editor assistance from `typst-ide`: autocompletion, hover tooltips and
+//! go to definition.
 //!
-//! Both run on the persistent preview world, with the editor sources loaded
+//! They run on the persistent preview world, with the editor sources loaded
 //! into it (like [`super::resolve_click`]), so they see the project files,
 //! the packages and the fonts the preview uses. The last compiled document,
 //! when it was made for the same file, gives the labels for `@` references.
@@ -9,10 +10,10 @@
 //! UTF-16 column).
 
 use serde::Serialize;
-use typst::World;
 use typst::syntax::{Side, Source};
-use typst_ide::{CompletionKind, Tooltip};
-use typst_ide_world::project_file_id;
+use typst::{World, WorldExt};
+use typst_ide::{CompletionKind, Definition, Tooltip};
+use typst_ide_world::{project_file_id, project_path_of};
 use typst_layout::PagedDocument;
 
 use super::compile::{
@@ -181,6 +182,61 @@ pub fn hover_at<'a>(
             Some(match tooltip {
                 Tooltip::Text(text) => HoverInfo::Text(text.into()),
                 Tooltip::Code(code) => HoverInfo::Code(code.into()),
+            })
+        },
+    )
+    .flatten()
+}
+
+/// Where a name, a label or an imported file is defined: a range of a
+/// project file, in Monaco positions.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct DefinitionTarget {
+    /// Project-relative path of the file.
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+/// Definition of what is at the Monaco position `line:column` of the cursor
+/// file: a variable or function (in the file or an imported one), the
+/// content of a `@label` reference (from the last compiled document), or the
+/// file of an `#import`/`#include` path. `None` for the standard library and
+/// for package files, which are not project files.
+///
+/// Waits for a running compile: the user asked for it (`F12`, Ctrl+click).
+pub fn definition_at<'a>(
+    root: Option<&str>,
+    sources: impl Into<Sources<'a>>,
+    line: u32,
+    column: u32,
+) -> Option<DefinitionTarget> {
+    with_source(
+        root,
+        sources.into(),
+        line,
+        column,
+        true,
+        |world, document, source, offset| {
+            let definition = typst_ide::definition(world, document, source, offset, Side::After)
+                .or_else(|| typst_ide::definition(world, document, source, offset, Side::Before))?;
+            let (id, range) = match definition {
+                Definition::Span(span) => (span.id()?, world.range(span)?),
+                Definition::File(id) => (id, 0..0),
+                Definition::Std(_) => return None,
+            };
+            let path = project_path_of(id)?;
+            let target = world.source(id).ok()?;
+            let (line, column) = source_byte_to_line_col(&target, range.start);
+            let (end_line, end_column) = source_byte_to_line_col(&target, range.end);
+            Some(DefinitionTarget {
+                path,
+                line,
+                column,
+                end_line,
+                end_column,
             })
         },
     )
@@ -381,6 +437,96 @@ mod tests {
         let hover = hover_at(None, Sources::main_only(src), 1, 3).expect("tooltip on text");
         assert!(matches!(hover, HoverInfo::Text(ref t) if !t.is_empty()));
         assert!(hover_at(None, Sources::main_only("plain words"), 1, 3).is_none());
+    }
+
+    /// Definition at `line:column` of `main` in a project holding `files`
+    /// (path, content), after a preview compile when `compiled`.
+    fn definition_in_project(
+        files: &[(&str, &str)],
+        main: &str,
+        line: u32,
+        column: u32,
+        compiled: bool,
+    ) -> Option<DefinitionTarget> {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, content) in files {
+            std::fs::write(dir.path().join(file), content).unwrap();
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        let sources = Sources {
+            main_path: Some("main.typ"),
+            main,
+            active: None,
+        };
+        if compiled {
+            let compiled = super::super::compile_to_preview_html(Some(&root), sources, None, &[]);
+            assert!(compiled.is_ok(), "the document compiles");
+        }
+        definition_at(Some(&root), sources, line, column)
+    }
+
+    fn target(path: &str, start: (u32, u32), end: (u32, u32)) -> Option<DefinitionTarget> {
+        Some(DefinitionTarget {
+            path: path.into(),
+            line: start.0,
+            column: start.1,
+            end_line: end.0,
+            end_column: end.1,
+        })
+    }
+
+    #[test]
+    fn definitions_in_the_same_file() {
+        let _lock = super::super::preview_test_lock();
+        let main = "#let greet(name) = [Hi #name]\n#greet(\"you\")";
+        assert_eq!(
+            definition_in_project(&[], main, 2, 3, false),
+            target("main.typ", (1, 6), (1, 11)),
+            "the function name of its `let`"
+        );
+        // The parameter, from inside the body.
+        assert_eq!(
+            definition_in_project(&[], main, 1, 26, false),
+            target("main.typ", (1, 12), (1, 16))
+        );
+    }
+
+    #[test]
+    fn definitions_in_imported_and_included_files() {
+        let _lock = super::super::preview_test_lock();
+        let files = [
+            ("utils.typ", "// Helpers\n#let helper = 1"),
+            ("chapter.typ", "= Chapter"),
+        ];
+        let main = "#import \"utils.typ\": helper\n#helper\n#include \"chapter.typ\"";
+        assert_eq!(
+            definition_in_project(&files, main, 2, 4, false),
+            target("utils.typ", (2, 6), (2, 12)),
+            "a name imported from another file"
+        );
+        assert_eq!(
+            definition_in_project(&files, main, 3, 14, false),
+            target("chapter.typ", (1, 1), (1, 1)),
+            "an included file opens at its start"
+        );
+    }
+
+    #[test]
+    fn references_go_to_their_label_once_compiled() {
+        let _lock = super::super::preview_test_lock();
+        let main = "#set heading(numbering: \"1.\")\n= Intro <intro>\nSee @intro.";
+        let found = definition_in_project(&[], main, 3, 7, true).expect("the labelled heading");
+        assert_eq!((found.path.as_str(), found.line), ("main.typ", 2));
+    }
+
+    #[test]
+    fn the_standard_library_has_no_definition_to_open() {
+        let _lock = super::super::preview_test_lock();
+        assert_eq!(
+            definition_in_project(&[], "#text(red)[x]", 1, 3, false),
+            None
+        );
+        assert_eq!(definition_in_project(&[], "plain words", 1, 3, false), None);
     }
 
     #[test]

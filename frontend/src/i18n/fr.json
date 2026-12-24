@@ -14,6 +14,7 @@
   "menu.search": "Chercher",
   "menu.replace": "Remplacer",
   "menu.outline": "Plan du document",
+  "menu.format_document": "Formater le document",
   "menu.search_project": "Chercher dans le projet",
   "search.title": "Chercher dans le projet",
   "search.placeholder": "Texte à trouver dans les fichiers du projet",
@@ -522,6 +523,9 @@
   "backend.fs.rename_exists": "Impossible de renommer : « {path} » existe déjà.",
 
   "backend.project.no_typ_file": "Aucun fichier .typ trouvé dans ce dossier.",
+  "backend.format.syntax_error": "Le fichier contient des erreurs de syntaxe (soulignées en rouge). Corrigez-les, puis formatez à nouveau.",
+  "backend.format.failed": "Le formateur n'a pas pu formater ce fichier.",
+  "backend.project.typ_file_missing": "\"{name}\" n'est pas un fichier .typ de ce dossier.",
 
   "backend.dialog.select_folder": "Sélectionner un dossier",
   "backend.dialog.select_files": "Sélectionner des fichiers",

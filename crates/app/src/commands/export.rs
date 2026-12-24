@@ -291,7 +291,7 @@ pub async fn export_images<R: Runtime + 'static>(
             .map_err(|error| i18n::tf("backend.preview.typst_panic", &[("error", &error)]))??;
         let count = images.len();
         let (existing, stale) = files_at_risk(&chosen, confirmed, count);
-        if !(existing.is_empty() && stale.is_empty()) && !confirm_overwrite(&existing, &stale) {
+        if (!existing.is_empty() || !stale.is_empty()) && !confirm_overwrite(&existing, &stale) {
             return Ok(None);
         }
         for (index, bytes) in images.iter().enumerate() {

@@ -213,9 +213,20 @@ export function getExportSources() {
     return { source: getMainContent(), mainPath, active };
 }
 
+/** Model URI of the project file `relPath`, whether its model exists yet or not. */
+export function fileUri(relPath) {
+    return monaco.Uri.from({ scheme: 'typst-project', path: `/${_generation}/${normalizePath(relPath)}` });
+}
+
+/** Project-relative path of a `fileUri` of the current project, else null. */
+export function pathOfUri(uri) {
+    const prefix = `/${_generation}/`;
+    if (uri?.scheme !== 'typst-project' || !uri.path.startsWith(prefix)) return null;
+    return uri.path.slice(prefix.length) || null;
+}
+
 function createModel(relPath, content) {
-    const uri = monaco.Uri.from({ scheme: 'typst-project', path: `/${_generation}/${relPath}` });
-    const model = monaco.editor.createModel(content, 'typst', uri);
+    const model = monaco.editor.createModel(content, 'typst', fileUri(relPath));
     const entry = { model, viewState: null, savedHash: hashText(content) };
     _files.set(relPath, entry);
     return entry;

@@ -310,6 +310,7 @@ this file.
 | ipnet | 2.12.2 | MIT OR Apache-2.0 |
 | is-docker | 0.2.0 | MIT |
 | is-wsl | 0.4.0 | MIT |
+| itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
 | javascriptcore-rs | 1.1.2 | MIT |
 | javascriptcore-rs-sys | 1.1.1 | MIT |
@@ -442,6 +443,7 @@ this file.
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
 | precomputed-hash | 0.1.1 | MIT |
+| prettyless | 0.4.1 | MIT |
 | proc-macro-crate | 1.3.1 | MIT OR Apache-2.0 |
 | proc-macro-crate | 2.0.2 | MIT OR Apache-2.0 |
 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 |
@@ -638,6 +640,7 @@ this file.
 | typst-syntax | 0.15.1 | Apache-2.0 |
 | typst-timing | 0.15.1 | Apache-2.0 |
 | typst-utils | 0.15.1 | Apache-2.0 |
+| typstyle-core | 0.15.4 | Apache-2.0 |
 | uds_windows | 1.2.1 | MIT |
 | unic-langid | 0.9.6 | MIT OR Apache-2.0 |
 | unic-langid-impl | 0.9.6 | MIT OR Apache-2.0 |
@@ -653,6 +656,7 @@ this file.
 | unicode-script | 0.5.8 | MIT OR Apache-2.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-vo | 0.1.0 | MIT/Apache-2.0 |
+| unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | unsafe-libyaml | 0.2.11 | MIT |
 | unscanny | 0.1.0 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |

@@ -38,7 +38,7 @@ pub fn write_atomic<P: AsRef<Path>>(path: P, bytes: &[u8]) -> io::Result<()> {
         tmp.sync_all()?;
         // no fsync of the parent dir a crash right after the rename may keep
         // the old file instead of the new one, but never a truncated one
-        std::fs::rename(&tmp_path, target)
+        rename_over(&tmp_path, target)
     })();
     // A failed write (disk full, target turned into a folder...) must not
     // leave its temporary file next to the user's files.
@@ -46,6 +46,27 @@ pub fn write_atomic<P: AsRef<Path>>(path: P, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp_path);
     }
     written
+}
+
+/// Renames `from` over `to`. On Windows, the rename fails with "access
+/// denied" while another program (an antivirus, the search indexer) or another
+/// save holds the target open for a moment: it is tried again for up to about
+/// a second before the error is returned, like npm's `graceful-fs` does.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = std::time::Duration::from_millis(5);
+        for _ in 0..8 {
+            match std::fs::rename(from, to) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_millis(200));
+                }
+                result => return result,
+            }
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 #[cfg(test)]

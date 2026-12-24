@@ -341,8 +341,10 @@ describe('default theme upgrade', () => {
     expect(saved()).toBeNull();
     saved = setup(withFormat({ dark: { '--bg': '#1c1d20' } }));
     expect(await upgradeDefaultTheme()).toBe(false);
+    expect(saved()).toBeNull();
     saved = setup('not json');
     expect(await upgradeDefaultTheme()).toBe(false);
+    expect(saved()).toBeNull();
     saved = setup(null);
     expect(await upgradeDefaultTheme()).toBe(false);
     expect(saved()).toBeNull();

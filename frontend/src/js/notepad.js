@@ -37,6 +37,7 @@ import { t, getLang } from '../i18n/index.js'
 import { openModal, showConfirm, closeTopModal } from './modal.js';
 import { getCurrentFontFamily, getEditor } from './editor.js';
 import { getCurrentProject } from './project.js';
+import { showToast } from './toast.js';
 import { wireSearchInput } from './utils/search.js';
 
 let _globalNotes = [];

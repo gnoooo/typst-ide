@@ -17,7 +17,7 @@ export async function openTemplateForm(name = null) {
 
   let libTyp = '';
   let testTyp = '';
-  let root = '';
+  let root;
   try {
     root = await invoke('get_templates_dir');
     if (editing) {
@@ -284,13 +284,13 @@ async function createAssetSection(kind, root, name, editing) {
   }
 
   async function refreshList() {
-    let files = [];
+    let files;
     try {
       const entries = await invoke('list_directory', { dirPath: `${root}/${name}/${kind}` });
       // Top-level entries only: an imported folder appears as a single entry,
       // not as its whole content
       files = entries.filter((e) => !e.relative_path.includes('/') && !e.relative_path.includes('\\'));
-    } catch (err) {
+    } catch {
       files = [];
     }
     listEl.innerHTML = '';

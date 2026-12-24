@@ -23,7 +23,7 @@ import {
 } from "./toolbar.js";
 import { initExternalPreview as initExternalPreviewMode, setExternalPreview as setExternalPreviewMode, toggleExternalPreview } from "./external-preview.js";
 import { registerShortcuts } from "./shortcuts.js";
-import { unsavedBtnUpdate, openProjectBtnUpdate, createNewProject, openProject, scheduleAutosave, notifySaveIndicator, getCurrentProject, readDraft } from "./project.js";
+import { unsavedBtnUpdate, openProjectBtnUpdate, createNewProject, openProject, openLaunchProject, scheduleAutosave, notifySaveIndicator, getCurrentProject, readDraft } from "./project.js";
 import { openModal, showPrompt } from "./modal.js";
 import { showToast } from "./toast.js";
 import { initWordCount } from "./word-count.js";
@@ -49,6 +49,8 @@ import {
   initWorkspace,
   resetWorkspace,
   revealSourcePosition,
+  fileUri,
+  pathOfUri,
   getActivePath,
   getPreviewPath,
   getCompileSources,
@@ -88,8 +90,6 @@ async function main() {
   // Project files open in the editor (main file + included chapters…).
   initWorkspace(editor);
   const { invoke } = window.__TAURI__.core;
-  const editorDomNode = editor.getDomNode();
-  const editorTextarea = editorDomNode?.querySelector("textarea");
 
   // Image paste support: detect data:image/...;base64,... or binary clipboard images,
   // then store file in project images/
@@ -291,7 +291,19 @@ async function main() {
   });
   registerOutline();
   addOutlineAction(editor, 'menu.outline');
-  registerTypstAssist({ getSources: getCompileSources, getModel: () => editor.getModel() });
+  registerTypstAssist({
+    getSources: getCompileSources,
+    getModel: () => editor.getModel(),
+    uriOf: fileUri,
+    // A definition in another project file (go to definition).
+    openAt: async (uri, { lineNumber, column }) => {
+      const path = pathOfUri(uri);
+      if (!path) return false;
+      await revealSourcePosition({ path, line: lineNumber, column });
+      return true;
+    },
+    onFormatError: (message) => showToast('warning', message),
+  });
 
   // ## Image export ###############################################
   // One file per page; the destination is picked in a native dialog by the
@@ -401,6 +413,7 @@ async function main() {
   bindMenuAction("action-replace", () =>editor.getAction("editor.action.startFindReplaceAction")?.run());
   bindMenuAction("action-goto", () => editor.getAction("editor.action.gotoLine")?.run());
   bindMenuAction("action-outline", () => openOutline(editor));
+  bindMenuAction("action-format", () => editor.getAction("editor.action.formatDocument")?.run());
   bindMenuAction("action-search-project", () => searchInProject());
   bindMenuAction("action-packages", () => browsePackages());
   bindMenuAction("action-comment", () => editor.getAction("editor.action.commentLine")?.run());
@@ -554,6 +567,10 @@ async function main() {
 
   unsavedBtnUpdate();
   openProjectBtnUpdate();
+
+  // A `.typ` file or a folder given on the command line (a double-click in
+  // the file manager) opens as the project once the interface is ready.
+  await openLaunchProject(resetWorkspace);
 }
 
 // ## Helpers #######################################################
@@ -647,7 +664,7 @@ function openConsoleIgnoreEditor() {
     ></textarea>
   `;
 
-  const { close, overlay } = openModal({
+  const { overlay } = openModal({
     title: t("console.ignore_title"),
     body,
     width: "480px",

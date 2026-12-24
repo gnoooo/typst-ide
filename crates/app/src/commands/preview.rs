@@ -6,9 +6,10 @@ use crate::state::{CompileRequest, CompileState};
 use tauri::Runtime;
 use tokio::sync::oneshot;
 use typst_ide_core::compiler::{
-    ClickResult, Completions, DiagnosticInfo, HoverInfo, JumpPos, PreviewResult, RenderedPage,
-    Sources, catch_panic, complete_at, hover_at, invalidate_preview_file_cache, preview_image,
-    preview_jump as compiler_preview_jump, preview_pages as compiler_preview_pages, resolve_click,
+    ClickResult, Completions, DefinitionTarget, DiagnosticInfo, HoverInfo, JumpPos, PreviewResult,
+    RenderedPage, Sources, catch_panic, complete_at, definition_at, hover_at,
+    invalidate_preview_file_cache, preview_image, preview_jump as compiler_preview_jump,
+    preview_pages as compiler_preview_pages, resolve_click,
 };
 
 /// Cursor position as reported by Monaco (1-based line and UTF-16 column).
@@ -227,6 +228,27 @@ pub async fn hover<R: Runtime + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let sources = sources(&main_path, &source, &active);
         catch_panic(|| hover_at(root.as_deref(), sources, cursor.line_number, cursor.column))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()?
+}
+
+/// Where what is at an editor position is defined, for "Go to definition"
+/// (`F12`, Ctrl+click). `None` for the standard library and package files.
+#[tauri::command]
+pub async fn definition<R: Runtime + 'static>(
+    app: tauri::AppHandle<R>,
+    source: String,
+    main_path: Option<String>,
+    active: Option<ActiveFile>,
+    cursor: CursorPos,
+) -> Option<DefinitionTarget> {
+    let root = Some(compile_root(&app).to_string_lossy().into_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        let sources = sources(&main_path, &source, &active);
+        catch_panic(|| definition_at(root.as_deref(), sources, cursor.line_number, cursor.column))
             .ok()
             .flatten()
     })

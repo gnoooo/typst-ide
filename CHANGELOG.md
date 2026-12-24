@@ -16,15 +16,20 @@
 - **PDF export options** : **File > PDF export options…** exports to an archive standard (PDF/A-1 to PDF/A-4), makes the PDF accessible to screen readers (PDF/UA-1), or keeps only some pages (`1-3, 5, 8-`). Typst checks the document against the chosen standards and says what to fix. The standards are remembered per project, the pages until the app closes.
 - **Export as images** : **File > Export pages as SVG...** and **...as PNG...** write one file per page (PNG at 300 dpi).
 - **New version notice** : **Help > Check for updates** says when a newer Typst IDE is published on GitHub and links to its release page. Nothing is downloaded or installed. The check at startup (once a day) is on by default only for the AppImage and Windows builds, the other packages being updated by their package manager. **Help > Check at startup** turns it on or off.
+- **Open from the file manager** : a double-click on a `.typ` file, or **Open with > Typst IDE**, opens its folder as the project with that file as the main file. `typst-ide report.typ` and `typst-ide folder` do the same from a terminal. The desktop entry declares the standard `text/x-typst` type. In the Flatpak, only the file itself is shared with the app: a document that uses images or chapters next to it needs its folder opened with **Open a project**.
 
 ### Editor
 
+- **Go to definition** (`F12`, `Ctrl+click`, right-click > **Go to Definition**) : jumps to where a variable or function is defined, in the file or in the project file it is imported from, to the heading or figure of a `@label` reference, or opens the file of an `#include` or `#import` path. `Alt+F12` peeks at it in a read-only view. The functions of Typst and of packages are not opened, their documentation shows on hover.
+- **Format document** (`Shift+Alt+F`, **Edit > Format document**) : formats the file with typstyle, the formatter of the Typst community. Code is spaced and indented, long calls are cut at 80 columns, imports are sorted, and the text is left as written. A file with syntax errors is not formatted, and `// @typstyle off` keeps the next element as it is.
+- The editor indents with 2 spaces, like the Typst documentation and typstyle, instead of 4. A file already indented otherwise keeps its own indentation.
 - **Document outline** (`Ctrl+Shift+H`, **Edit > Document outline**) : lists the headings of the file, filters them and jumps.
 - A line under the editor shows the save state and the word count of the file or of the selection.
 - **File > Export PDF** (`Ctrl+S`) is now in the menu, and **Export PDF as...** gets its own shortcut, `Ctrl+Shift+S`.
 
 ### Fixes
 
+- **Notepad** : the messages for a note that cannot be created, edited or deleted, and for a project note without an open project, now show. They stopped the action with an error instead.
 - **Autosave** : no save happens while an external change is waiting to be resolved, unsaved text is written when the window closes, and the main file cannot be deleted from the file manager.
 - **Files** : deleting, replacing and importing files no longer follows symlinks out of the project, replaced files keep their permissions, and an interrupted template update is rolled back.
 - **Projects** : project paths and packages cannot read outside their folder, package archives are size-capped, and same-size edits in the middle of a small file are detected.
@@ -41,6 +46,7 @@
 - **Export errors** : a failed PDF or image export names the file, line and column of each error, and Typst's hints on how to fix it, instead of the message alone.
 - **PDF creation date** : exported PDFs carry their creation date (local time), like those of the Typst CLI, unless the document sets one with `#set document(date: ..)`.
 - **Failed saves** : a write that fails (full disk, for example) no longer leaves a `.tmp` file next to the project files.
+- **Saves on Windows** : a save no longer fails when an antivirus, the search indexer or another save holds the file for a moment. It is tried again for up to a second.
 - **Today's date** : `datetime.today()` gives the local date. It gave the UTC one, so a document compiled shortly after midnight in Europe showed the day before.
 - **Preview speed** : a file already checked for the current compile is served from memory without looking up its path on disk again each time Typst asks for it during that compile.
 - **Packages** : a package or version that does not exist on Typst Universe is reported as not found instead of a network error, and is no longer asked for twice. A download that times out is no longer retried, which doubled the wait. A failed download is tried again after a minute, instead of at every keystroke. A large package on a slow connection now has 5 minutes, where 30 s for the whole download could never be enough. Downloads use the certificates of the system, like the Typst CLI, so they work behind a company or school proxy with its own certificate authority (the package list and the update check too).
@@ -49,7 +55,10 @@
 
 ### Notes
 
-- **Dependencies** : updated for the latest security advisories, among them the SQLite bundled with `rusqlite` (0.44), `rustls`, `serde_json` and `url`. The CI audit is green again, and runs on `dev` too.
+- **Dependencies** : updated for the latest security advisories, among them the SQLite bundled with `rusqlite` (0.44), `rustls`, `serde_json` and `url`. The CI audit is green again, and runs on `dev` too. Dependabot now proposes the dependency updates once a month.
+- **Typst updates** : the procedure to follow a new Typst version is in `docs/DEVELOPMENT.md`, and `./manage.sh check` makes sure a single Typst version is used everywhere (`Cargo.lock`, manifests, READMEs).
+- **Links** : only the main window may open a link in the browser, `https://` only, with the default browser. The preview and tutorial windows no longer have that permission. The rules are described in the Security model of `docs/ARCHITECTURE.md`.
+- **CI** : the frontend is checked by ESLint (`npm run lint`, in `./manage.sh check`). The World and core tests also run on Windows, and `crates/world` is checked with Rust 1.92, the minimum it promises.
 - **Cleanup** : unused code, translations and dependencies removed (`regex`, `@tailwindcss/cli`, `concurrently`, `esbuild`, `vite-plugin-monaco-editor`), a duplicate copy of the icon font (3.7 MB) dropped from the sources, and the clipboard permissions reduced to reading, the only use.
 - **Licences** : the licences of the bundled libraries, dictionaries and fonts are listed in `THIRD_PARTY_NOTICES.md`, installed with every package. The project licence is GPL-3.0-or-later everywhere, as in `LICENSE`.
 - **Typst World** : the `typst-as-library` crate, which had little left of the example it came from, is now `crates/world` (`typst-ide-world`, type `ProjectWorld`), under the MIT licence so that other programs can use it. It has options (`ProjectWorld::builder`: fonts, package folders, `sys.inputs`, fixed date, offline), a download observer per world, the Typst Universe index (moved from `core`), two examples and a README for people outside the project.

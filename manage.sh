@@ -72,7 +72,7 @@ ${BOLD}$0${NC} : manager de projet pour ${CYAN}${BOLD}Typst IDE${NC} (Rust + Tau
 ${BOLD}${CYAN_DIM}Usage:${NC}
   $0 ${BLUE}info${NC}                      Infos du projet (nom, version, cohérence, audit npm, git...)
   $0 ${BLUE}bump${NC} ${YELLOW}<version|type>${NC}       Met à jour la version partout (${GREEN}--dry-run${NC} dispo)
-  $0 ${BLUE}check${NC}                     Cohérence des versions + cargo fmt/check + tests npm audit/codes
+  $0 ${BLUE}check${NC}                     Cohérence des versions (app, Typst) + cargo fmt/check + ESLint + tests npm audit/codes
                                           options : --no-cargo-check (saute cargo check), --no-cargo (saute tout cargo)
   $0 ${BLUE}test${NC} [${YELLOW}cibles${NC}]             Tests du workspace
                                           ${YELLOW}cibles${NC} : rust | front | all (défaut)
@@ -153,7 +153,7 @@ metainfo_version() {
 }
 
 # version de l'entrée workspace `typst-ide-app` dans Cargo.lock
-# (l'entrée registry "typst-ide 0.15.x" possède un `source = ...`, ignorée)
+# (l'entrée registry "typst-ide" de Typst possède un `source = ...`, ignorée)
 lock_version() {
   awk '
     /^name = /      { name=$0 }
@@ -399,6 +399,10 @@ cmd_info() {
   fi
 
   echo
+  echo "${BOLD}Typst${NC}"
+  python3 "$REPO_ROOT/dev/scripts/typst_versions.py" status || true
+
+  echo
   echo "${BOLD}Workspace${NC}"
   local in_workspace=0
   while IFS= read -r line; do
@@ -590,6 +594,15 @@ cmd_check() {
   fi
 
   echo
+  echo "== Version de Typst =="
+  if python3 "$REPO_ROOT/dev/scripts/typst_versions.py" check; then
+    echo "    ${GREEN}OK${NC}"
+  else
+    echo "    ${RED}KO${NC} : voir « Typst updates » dans docs/DEVELOPMENT.md"
+    exit "$EXIT_DATAERR"
+  fi
+
+  echo
   echo "== Licences tierces =="
   if python3 "$REPO_ROOT/dev/scripts/third_party_notices.py" check; then
     echo "    THIRD_PARTY_NOTICES.md: ${GREEN}OK${NC} (toutes les dépendances listées)"
@@ -635,6 +648,14 @@ cmd_check() {
     echo "== cargo check --workspace =="
     ( cd "$REPO_ROOT" && cargo check --workspace --locked ) && echo "    cargo check: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    cargo check a échoué"
   fi
+  fi
+
+  echo
+  echo "== ESLint (frontend) =="
+  if [ -x "$REPO_ROOT/frontend/node_modules/.bin/eslint" ]; then
+    ( cd "$REPO_ROOT/frontend" && npm run --silent lint ) && echo "    eslint: ${GREEN}OK${NC}" || die_code "$EXIT_SOFTWARE" "    eslint a trouvé des erreurs (npm run lint dans frontend/)"
+  else
+    echo "    ${YELLOW}frontend/node_modules absent (npm ci dans frontend/), vérification ignorée${NC}"
   fi
 
   echo

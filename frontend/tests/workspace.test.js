@@ -369,3 +369,28 @@ describe('rename while typing', () => {
         expect(saves()).toEqual([{ path: '/proj/parts/intro.typ', content: 'pending' }]);
     });
 });
+
+describe('definition targets', () => {
+    it('gives each project file a model URI, and the URI back its path', async () => {
+        const { ws, editor } = await setup();
+        // The URI of the main file is the one of its model in the editor.
+        expect(ws.fileUri('main.typ')).toEqual(editor.getModel().uri);
+        expect(ws.pathOfUri(ws.fileUri('./chapters/intro.typ'))).toBe('chapters/intro.typ');
+        expect(ws.pathOfUri({ scheme: 'file', path: '/proj/main.typ' })).toBeNull();
+        expect(ws.pathOfUri(null)).toBeNull();
+
+        // A URI of the previous project is not taken for one of this project.
+        const old = ws.fileUri('main.typ');
+        ws.resetWorkspace('other');
+        expect(ws.pathOfUri(old)).toBeNull();
+        expect(ws.pathOfUri(ws.fileUri('main.typ'))).toBe('main.typ');
+    });
+
+    it('opens the file of a definition at its position', async () => {
+        const { ws, editor } = await setup();
+        await ws.revealSourcePosition({ path: 'chapters/intro.typ', line: 1, column: 3 });
+        expect(ws.getActivePath()).toBe('chapters/intro.typ');
+        expect(editor.getModel().uri).toEqual(ws.fileUri('chapters/intro.typ'));
+        expect(editor.setPosition).toHaveBeenCalledWith({ lineNumber: 1, column: 3 });
+    });
+});

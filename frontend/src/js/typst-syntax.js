@@ -68,7 +68,7 @@ const MARKUP_RULES = [
     ...COMMENT_RULES,
 
     // Escape sequences: any of \/[]{}#*_=~`$-. or \u{hex}
-    [/\\(?:[\\\/\[\]\{\}#*_=~`$.\-]|u\{[0-9a-zA-Z]*\}?)/, 'escape'],
+    [/\\(?:[\\/[\]{}#*_=~`$.-]|u\{[0-9a-zA-Z]*\}?)/, 'escape'],
     [/\\/, 'escape'], // plain \ linebreak
 
     // Punctuation shorthands, official order
@@ -91,7 +91,7 @@ const MARKUP_RULES = [
     [/[\W_]_{1,2}[^_\n]+_{1,2}(?=[\W_]|$)/, 'emphasis'],
 
     // Links (before comments in the original order... kept here for parity)
-    [/https?:\/\/[0-9a-zA-Z~\/%#&=',;.+\?]*/, 'link'],
+    [/https?:\/\/[0-9a-zA-Z~/%#&=',;.+?]*/, 'link'],
 
     // Raw text: first the fenced block (3+ backticks), then inline
     [/`{3,}/, 'raw', 'rawBlock'],
@@ -111,10 +111,10 @@ const MARKUP_RULES = [
     // Labels <name> and references @name (markup only, Unicode identifiers;
     // a label may START with any id-continue char, digit/dash included; the
     // real ref end-uneats trailing ./:, an approximation keeps them here)
-    [/<[\p{L}\p{N}_\-][\p{L}\p{N}.:\-_]*>/, 'label'],
+    [/<[\p{L}\p{N}_-][\p{L}\p{N}.:\-_]*>/, 'label'],
     // unclosed label: error, like the real lexer
-    [/<[\p{L}\p{N}_\-][\p{L}\p{N}.:\-_]*/, 'error'],
-    [/@[\p{L}\p{N}_\-][\p{L}\p{N}.:\-_]*/, 'reference'],
+    [/<[\p{L}\p{N}_-][\p{L}\p{N}.:\-_]*/, 'error'],
+    [/@[\p{L}\p{N}_-][\p{L}\p{N}.:\-_]*/, 'reference'],
 
     // "else" after a }/]-block is only spottable at the line start
     // (Monarch cannot look behind the cursor); on the same line as the
@@ -148,9 +148,9 @@ const CODE_RULES = [
     [/\[/, 'bracket', 'content'],
 
     // Labels <name> survive in embedded code, like the official grammar
-    [/<[\p{L}\p{N}_\-][\p{L}\p{N}.:\-_]*>/, 'label'],
+    [/<[\p{L}\p{N}_-][\p{L}\p{N}.:\-_]*>/, 'label'],
     // unclosed label (no > later on the line): error, like the real lexer
-    [/<[\p{L}\p{N}_\-][\p{L}\p{N}.:\-_]*/, 'error'],
+    [/<[\p{L}\p{N}_-][\p{L}\p{N}.:\-_]*/, 'error'],
 
     // Operators, official order (longest first); a bare - is the
     // subtraction operator (identifier-with-dash context can't be checked:
@@ -229,7 +229,7 @@ const tokenizer = {
         [/"/, 'string', 'string'],
         [/[\p{L}][\p{L}\p{N}]+/, 'variable'],
         [/[\p{L}]/, 'math'],
-        [/[^$\\\n\/"\p{L}]+/, 'math'],
+        [/[^$\\\n/"\p{L}]+/, 'math'],
         [/\\/, 'math'],
         [/\n/, 'math'],
     ],

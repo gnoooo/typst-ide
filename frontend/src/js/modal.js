@@ -120,7 +120,7 @@ export function openModal({ title, body, buttons = [], width = '480px', height =
     if (buttons.length > 0) {
         const footer = document.createElement('div');
         footer.className = 'ide-modal-actions';
-        buttons.forEach(({ label, primary = false, onClick }) => {
+        buttons.forEach(({ label, onClick }) => {
             const btn = document.createElement('button');
             btn.className = 'btn';
             btn.textContent = label;
@@ -228,7 +228,7 @@ export function showConfirm({ title, message, confirmLabel, cancelLabel }) {
         messageEl.className = 'ide-modal-message';
         messageEl.textContent = String(message ?? '');
 
-        const { close } = openModal({
+        openModal({
             title,
             body: messageEl,
             buttons: [

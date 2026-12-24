@@ -42,7 +42,7 @@ Then run the app with hot reload:
 |---|---|
 | `./manage.sh dev` | run `tauri dev` |
 | `./manage.sh test [rust\|front\|all]` | the Rust and Vitest suites |
-| `./manage.sh check` | version consistency, `cargo fmt`, `cargo check`, clippy, npm audit, exit codes |
+| `./manage.sh check` | version consistency (the app's and Typst's), `cargo fmt`, `cargo check`, clippy, ESLint, npm audit, exit codes |
 | `./manage.sh build [targets] [options]` | frontend and bundles, see [Building](#building) |
 | `./manage.sh bump <version\|major\|minor\|patch>` | set the version everywhere, `--dry-run` available |
 | `./manage.sh info` | name, version, consistency, git state |
@@ -57,6 +57,7 @@ Then run the app with hot reload:
 ./manage.sh test                   # everything
 cd frontend && npx vitest run      # frontend only
 cargo test --workspace             # Rust only
+cd frontend && npm run lint        # ESLint
 ```
 
 - **Frontend**: Vitest with Monaco and the Tauri API mocked
@@ -68,8 +69,13 @@ cargo test --workspace             # Rust only
   measures the preview pipeline on a project. `crates/core/examples/gen_bench_doc.py`
   generates a large test document.
 
-Before pushing, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
-and `npm run build` should be clean. The CI runs the same.
+- **Lint**: ESLint with its recommended rules (`frontend/eslint.config.mjs`).
+  It finds undefined names, unused code and likely mistakes, not style. A
+  value left unused on purpose starts with `_`, and an empty `catch {}`
+  ignores an error on purpose.
+
+Before pushing, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`npm run lint` and `npm run build` should be clean. The CI runs the same.
 
 ## Git hooks
 
@@ -133,7 +139,7 @@ container), [Windows](windows-build.md) (MinGW, container MSVC, VM) and
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main` or `dev`, pull request | frontend tests and build, `manage.sh check`, clippy, npm and Rust dependency audits, Rust tests |
+| `ci.yml` | push to `main` or `dev`, pull request | frontend tests and build, `manage.sh check` (with ESLint), clippy, npm and Rust dependency audits, Rust tests. Also the World and core tests on Windows, and a check of `crates/world` with Rust 1.92, its promised minimum |
 | `release.yml` | `v*` tag | builds every bundle (Linux in `ubuntu-22.04`, Windows on `windows-latest`), publishes the GitHub release with `SHA256SUMS` |
 | `flatpak.yml` | `v*` tag | verification build of the Flatpak for x86_64 and aarch64 (the published build is made by Flathub) |
 
@@ -155,6 +161,101 @@ chores (changelog, both translations, regenerated sources).
 `cargo audit` fails on any known vulnerability. An advisory that cannot be
 fixed here (one coming from Typst itself, for example) is ignored in
 `.cargo/audit.toml`, with the reason and the condition to remove it.
+
+### Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens its pull requests on `dev` once a
+month, one per ecosystem: the Rust crates, the Typst crates apart (a new Typst
+version needs code changes and a new version of `crates/world`, see
+[Typst updates](#typst-updates)), the frontend packages and the GitHub
+Actions. The Rust toolchain action is left out, its
+versions are bumped by hand with the release container.
+
+A pull request that changes `Cargo.lock` or `frontend/package-lock.json` stays
+red until the Flatpak sources and the third-party notices follow:
+
+```bash
+gh pr checkout <number>
+./manage.sh flatpak-sources
+./manage.sh notices
+./manage.sh check
+git commit -am "build(deps): regenerate the Flatpak sources and notices"
+git push
+```
+
+### Typst updates
+
+Typst is linked as a library: the `typst*` crates in `crates/core` and
+`crates/world`, plus typstyle (`typstyle-core`), which reads Typst's syntax
+with its own copy of `typst-syntax`. All the Typst crates share one version,
+and `./manage.sh check` fails when they do not. It checks that `Cargo.lock`
+holds a single version of them, that both manifests ask for that minor
+version, and that the documents naming it agree (the badges of `README.md`
+and `crates/world/README.md`, and the rest of the World's README). A second
+`typst-syntax` pulled by typstyle is only a warning.
+
+**Knowing about a release.** The monthly Dependabot pull request of the
+`typst` group brings the new versions, typstyle's included. To hear about
+one sooner, watch the releases of
+[typst/typst](https://github.com/typst/typst/releases).
+`./manage.sh info` shows the Typst version in use and the latest one on
+crates.io.
+
+**A patch release (0.15.x)** changes nothing in the code. Merge the
+Dependabot pull request once the Flatpak sources and the notices follow (see
+above), or update by hand:
+
+```bash
+cargo update typst typst-ide typst-kit typst-layout typst-pdf typst-render typst-svg typst-utils typstyle-core
+./manage.sh flatpak-sources
+./manage.sh notices
+./manage.sh check
+./manage.sh test
+```
+
+**A minor release (0.16)** may break the API and the syntax. On a
+`dev-typst-0.16` branch:
+
+1. Read the [Typst changelog](https://typst.app/docs/changelog/): breaking
+   changes, new syntax, and the Rust version it needs.
+2. Ask for the new version in `crates/core/Cargo.toml` and
+   `crates/world/Cargo.toml` (`typst = "0.16"` and so on), then
+   `cargo update` the Typst crates. Move `typstyle-core` too if it has a
+   release on the new `typst-syntax`. Until then, `check` warns, and
+   formatting may refuse the new syntax as a syntax error.
+3. Fix the build, then `./manage.sh test`. The core and World tests compile
+   real documents, so they show what changed in layout, completion and
+   packages.
+4. If Typst needs a newer Rust:
+   - the World's minimum: `rust-version` in `crates/world/Cargo.toml`, its
+     README, and the `world-msrv` job of `ci.yml` (a `dtolnay/rust-toolchain`
+     branch pinned by commit),
+   - the build toolchain: the other `dtolnay/rust-toolchain` pins of `ci.yml`
+     and `release.yml`, `RUST_VERSION` in
+     `dev/scripts/build/Containerfile.ubuntu2204`, and
+     `dev/demo/Dockerfile`,
+   - the Flatpak: the `rust-stable` extension follows the runtime, a newer
+     `runtime-version` may be needed.
+5. Update the documents `check` names (the badges, the World's README), then
+   `./manage.sh flatpak-sources`, `./manage.sh notices` and
+   `./manage.sh check`.
+6. Try the app by hand on a real project: preview, clicks and cursor jump,
+   completion, hover, go to definition, formatting, PDF export (PDF/A
+   included), a package download. Check that the code the app writes still
+   compiles: the table, grid, rectangle and figure dialogs, the formatting
+   shortcuts, and the examples of the tutorial (`frontend/src/tutorial/`).
+   New syntax may also need the highlighting of `frontend/src/js/typst-syntax.js`.
+7. In `CHANGELOG.md`, a highlight for the new Typst version with what users
+   will notice, and a link to its changelog.
+8. Bump the World's version in `crates/world/Cargo.toml` (`0.1.0` to
+   `0.2.0`, one version of the crate per Typst version), then publish it to
+   [typst-ide-world](https://github.com/gnoooo/typst-ide-world): copy
+   `crates/world/` over that checkout (without `target/` and `Cargo.lock`),
+   run `cargo test` there (it resolves its dependencies on its own, without
+   the app's lockfile), commit and tag `v0.2.0`.
+
+Merge into `dev` once the CI is green. A Typst update can ship in the next
+release like any other change, no need to wait for a patch release of Typst.
 
 ## Cutting a release
 

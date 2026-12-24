@@ -33,11 +33,11 @@ typst-ide/
 | Crate | Role |
 |---|---|
 | `world` (`typst-ide-world`) | Implements Typst's `World`: serves the main file and the editor's unsaved content from memory, every other file from disk (checked against its fingerprint once per compile, dropped after 30 compiles unused), fonts (the project's font files, then the system and embedded ones), packages (downloaded into Typst's own cache, with progress events) and the Typst Universe index (`universe.rs`), which completion also uses. Under the MIT licence, with options (`WorldBuilder`) and examples, so that other programs can use it. |
-| `core` | Compiles to a page layout, renders pages to SVG, maps a preview click to a source position and the cursor to a preview position, exports PDF, SVG and PNG. Answers the editor's completion and hover requests with Typst's own IDE functions (`compiler/ide.rs`). Also the notes and history databases, project-wide search and replace (`search.rs`), spell checking with embedded Hunspell dictionaries (`spell.rs`, `dictionaries/`), the versions of a package already installed (`universe.rs`, the index itself is in `world`) and the new version check (`update.rs`). No Tauri dependency, so it is tested and benchmarked on its own. |
+| `core` | Compiles to a page layout, renders pages to SVG, maps a preview click to a source position and the cursor to a preview position, exports PDF, SVG and PNG. Answers the editor's completion, hover and go to definition requests with Typst's own IDE functions (`compiler/ide.rs`), and formats documents with typstyle (`format.rs`). Also the notes and history databases, project-wide search and replace (`search.rs`), spell checking with embedded Hunspell dictionaries (`spell.rs`, `dictionaries/`), the versions of a package already installed (`universe.rs`, the index itself is in `world`) and the new version check (`update.rs`). No Tauri dependency, so it is tested and benchmarked on its own. |
 | `app` | The Tauri side: commands called by the frontend (one module per area in `commands/`), the compile worker thread, the file-system sandbox, the external preview window, native dialogs and backend translations. |
 
 On the frontend, each feature is one module of `frontend/src/js/`. Among the
-recent ones: `typst-assist.js` (completion and hover), `outline.js` (document
+recent ones: `typst-assist.js` (completion, hover, go to definition and formatting), `outline.js` (document
 outline), `project-search.js` (search and replace in the project),
 `spellcheck.js` (spelling marks and quick fixes), `package-browser.js` (Typst
 Universe), `update-check.js` (new version notice), `word-count.js` (status
@@ -112,3 +112,25 @@ detected by comparing size and modification time, then a content hash.
   and the latest GitHub release of Typst IDE (1 MB, 15 s). The update check
   only accepts a github.com release page as link and never downloads or
   installs anything.
+- **Links**: a link leaves the app through the opener plugin, which hands it
+  to the system browser. Its permission (`crates/app/capabilities/open-links.json`)
+  is given to the main window only, for `https://` addresses only, opened with
+  the default browser only. The preview and tutorial windows cannot open
+  anything. The links come from three places:
+  - the app itself: the Typst documentation and the Typst IDE repository in
+    the **Help** menu, and the documentation of the table, grid, rectangle and
+    figure dialogs,
+  - the update check: the page of the new release, which the backend accepts
+    on `https://github.com/` only (`update.rs`),
+  - the package browser: the Typst Universe page of a package, built from its
+    name, and its **Repository** button, the `repository` or `homepage` field
+    of the Universe index when it starts with `https://`.
+
+  Package repositories live on any host (GitHub, GitLab, Codeberg, personal
+  sites), so a list of domains would break the **Repository** button. The
+  rule stays `https://**`. At worst, a script injected into the main window
+  could open an https page in the browser, and the rendering rules above
+  keep scripts out. Links inside the document are not followed: a click in
+  the preview moves the editor cursor. The test
+  `opener_takes_only_https_links_from_the_main_window` (`crates/app/src/tests.rs`)
+  checks these rules through the real IPC and the app's capabilities.

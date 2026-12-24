@@ -64,7 +64,8 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-      - name: Check versions consistency and formatting
+      - name: Check versions consistency, formatting and lint
+        # ESLint du frontend compris (node_modules installé plus haut).
         # cargo check omis : clippy (--all-targets, dans check) et les tests compilent déjà tout le workspace
         run: ./manage.sh check --no-cargo-check
 
@@ -79,3 +80,38 @@ jobs:
 
       - name: Run tests
         run: ./manage.sh test rust
+  # The World and the core handle paths, symlinks and atomic renames, which
+  # behave differently on Windows, where the app is published too.
+  windows-tests:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7 # 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target"
+
+      # The app crate needs the built frontend, and its commands are covered
+      # on Linux: only the crates without Tauri run here.
+      - name: Run World and core tests
+        run: cargo test --locked -p typst-ide-world -p core
+
+  # crates/world promises Rust 1.92 (`rust-version`, README), the minimum of
+  # the Typst version it uses. A dependency update that needs a newer Rust
+  # fails here. See "Typst updates" in docs/DEVELOPMENT.md.
+  world-msrv:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust 1.92
+        uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92.0
+
+      - name: Check the World with its examples and tests
+        run: cargo check --locked -p typst-ide-world --all-targets

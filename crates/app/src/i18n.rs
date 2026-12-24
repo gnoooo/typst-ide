@@ -173,6 +173,10 @@ pub const USED_KEYS: &[&str] = &[
     "backend.fs.rename_exists",
     // project
     "backend.project.no_typ_file",
+    "backend.project.typ_file_missing",
+    // formatting
+    "backend.format.syntax_error",
+    "backend.format.failed",
     // native dialogs (titles and file-filter labels)
     "backend.dialog.select_folder",
     "backend.dialog.select_files",
