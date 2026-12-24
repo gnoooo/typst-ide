@@ -76,6 +76,7 @@ this file.
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
+| block-buffer | 0.12.3 | MIT OR Apache-2.0 |
 | block-padding | 0.3.3 | MIT OR Apache-2.0 |
 | block2 | 0.6.2 | MIT |
 | blocking | 1.7.0 | Apache-2.0 OR MIT |
@@ -105,7 +106,7 @@ this file.
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
 | chinese-number | 0.7.8 | MIT |
 | chinese-variant | 1.1.6 | MIT |
-| chrono | 0.4.45 | MIT OR Apache-2.0 |
+| chrono | 0.4.46 | MIT OR Apache-2.0 |
 | ciborium | 0.2.2 | Apache-2.0 |
 | ciborium-io | 0.2.2 | Apache-2.0 |
 | ciborium-ll | 0.2.2 | Apache-2.0 |
@@ -120,6 +121,7 @@ this file.
 | comemo | 0.5.1 | MIT OR Apache-2.0 |
 | comemo-macros | 0.5.1 | MIT OR Apache-2.0 |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | cookie | 0.18.4 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
@@ -136,6 +138,7 @@ this file.
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | crunchy | 0.2.4 | MIT |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 |
 | cssparser | 0.37.0 | MPL-2.0 |
 | cssparser-macros | 0.7.1 | MPL-2.0 |
 | csv | 1.4.0 | Unlicense/MIT |
@@ -153,6 +156,7 @@ this file.
 | derive_more | 2.1.1 | MIT |
 | derive_more-impl | 2.1.1 | MIT |
 | digest | 0.10.7 | MIT OR Apache-2.0 |
+| digest | 0.11.3 | MIT OR Apache-2.0 |
 | dirs | 6.0.0 | MIT OR Apache-2.0 |
 | dirs | 7.0.0 | MIT OR Apache-2.0 |
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 |
@@ -207,6 +211,7 @@ this file.
 | font-types | 0.11.3 | MIT OR Apache-2.0 |
 | fontconfig-parser | 0.5.8 | MIT |
 | fontdb | 0.23.0 | MIT |
+| fontdb | 0.24.0 | MIT |
 | foreign-types | 0.5.0 | MIT/Apache-2.0 |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
@@ -272,6 +277,7 @@ this file.
 | http-body | 1.1.0 | MIT |
 | http-body-util | 0.1.5 | MIT |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
+| hybrid-array | 0.4.16 | MIT OR Apache-2.0 |
 | hyper | 1.12.0 | MIT |
 | hyper-util | 0.1.21 | MIT |
 | hypher | 0.1.8 | MIT OR Apache-2.0 |
@@ -337,7 +343,7 @@ this file.
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | libappindicator | 0.9.0 | Apache-2.0 OR MIT |
 | libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT |
-| libc | 0.2.190 | MIT OR Apache-2.0 |
+| libc | 0.2.192 | MIT OR Apache-2.0 |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT |
 | libloading | 0.7.4 | ISC |
 | libloading | 0.8.9 | ISC |
@@ -360,7 +366,7 @@ this file.
 | mime | 0.3.17 | MIT OR Apache-2.0 |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| mio | 1.2.4 | MIT |
+| mio | 1.2.6 | MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | muda | 0.20.0 | Apache-2.0 OR MIT |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
@@ -370,7 +376,7 @@ this file.
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
 | nom | 8.0.0 | MIT |
-| notify | 8.2.2 | CC0-1.0 |
+| notify | 9.0.1 | CC0-1.0 |
 | notify-types | 2.3.1 | MIT OR Apache-2.0 |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 |
 | num-conv | 0.2.2 | MIT OR Apache-2.0 |
@@ -394,6 +400,7 @@ this file.
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | object | 0.39.1 | Apache-2.0 OR MIT |
@@ -432,7 +439,7 @@ this file.
 | png | 0.17.16 | MIT OR Apache-2.0 |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polling | 3.11.0 | Apache-2.0 OR MIT |
-| pollster | 0.4.0 | Apache-2.0/MIT |
+| pollster | 1.0.3 | MIT OR Apache-2.0 |
 | polycool | 0.4.0 | MIT OR Apache-2.0 |
 | pom | 1.1.0 | MIT |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
@@ -479,7 +486,7 @@ this file.
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | resvg | 0.47.0 | Apache-2.0 OR MIT |
-| rfd | 0.17.2 | MIT |
+| rfd | 0.18.0 | MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | roman-numerals-rs | 3.1.0 | 0BSD OR CC0-1.0 |
@@ -529,6 +536,7 @@ this file.
 | serialize-to-javascript-impl | 0.1.2 | MIT OR Apache-2.0 |
 | servo_arc | 0.4.3 | MIT OR Apache-2.0 |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
@@ -569,15 +577,15 @@ this file.
 | system-deps | 6.2.2 | MIT OR Apache-2.0 |
 | tao | 0.37.1 | Apache-2.0 |
 | tao-macros | 0.1.4 | MIT OR Apache-2.0 |
-| tar | 0.4.46 | MIT OR Apache-2.0 |
+| tar | 0.4.47 | MIT OR Apache-2.0 |
 | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception |
 | tauri | 2.12.2 | Apache-2.0 OR MIT |
-| tauri-build | 2.7.1 | Apache-2.0 OR MIT |
+| tauri-build | 2.7.2 | Apache-2.0 OR MIT |
 | tauri-codegen | 2.7.1 | Apache-2.0 OR MIT |
 | tauri-macros | 2.7.1 | Apache-2.0 OR MIT |
 | tauri-plugin | 2.7.1 | Apache-2.0 OR MIT |
-| tauri-plugin-clipboard-manager | 2.4.1 | Apache-2.0 OR MIT |
-| tauri-plugin-opener | 2.7.0 | Apache-2.0 OR MIT |
+| tauri-plugin-clipboard-manager | 2.5.0 | Apache-2.0 OR MIT |
+| tauri-plugin-opener | 2.7.3 | Apache-2.0 OR MIT |
 | tauri-runtime | 2.12.1 | Apache-2.0 OR MIT |
 | tauri-runtime-wry | 2.12.1 | Apache-2.0 OR MIT |
 | tauri-utils | 2.10.1 | Apache-2.0 OR MIT |
@@ -597,7 +605,7 @@ this file.
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinystr | 0.8.4 | Unicode-3.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
-| tokio | 1.54.1 | MIT |
+| tokio | 1.55.0 | MIT |
 | tokio-util | 0.7.19 | MIT |
 | toml | 0.8.2 | MIT OR Apache-2.0 |
 | toml | 1.1.8+spec-1.1.0 | MIT OR Apache-2.0 |
@@ -612,8 +620,8 @@ this file.
 | tower-http | 0.6.11 | MIT |
 | tower-layer | 0.3.3 | MIT |
 | tower-service | 0.3.3 | MIT |
-| tracing | 0.1.44 | MIT |
-| tracing-attributes | 0.1.31 | MIT |
+| tracing | 0.1.45 | MIT |
+| tracing-attributes | 0.1.32 | MIT |
 | tracing-core | 0.1.36 | MIT |
 | tray-icon | 0.25.1 | MIT OR Apache-2.0 |
 | tree_magic_mini | 3.2.2 | MIT |
@@ -661,14 +669,14 @@ this file.
 | unscanny | 0.1.0 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
 | ureq | 3.4.2 | MIT OR Apache-2.0 |
-| ureq-proto | 0.6.4 | MIT OR Apache-2.0 |
+| ureq-proto | 0.6.5 | MIT OR Apache-2.0 |
 | url | 2.5.9 | MIT OR Apache-2.0 |
 | urlpattern | 0.6.0 | MIT |
 | usvg | 0.47.0 | Apache-2.0 OR MIT |
 | utf16_iter | 1.0.5 | Apache-2.0 OR MIT |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
-| uuid | 1.27.0 | Apache-2.0 OR MIT |
+| uuid | 1.29.3 | Apache-2.0 OR MIT |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | vello_common | 0.0.8 | Apache-2.0 OR MIT |
 | vello_common | 0.0.9 | Apache-2.0 OR MIT |
@@ -720,10 +728,12 @@ this file.
 | windows-future | 0.3.2 | MIT OR Apache-2.0 |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 |
 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.45.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.60.2 | MIT OR Apache-2.0 |
@@ -772,13 +782,14 @@ this file.
 | xattr | 1.6.1 | MIT OR Apache-2.0 |
 | xmlwriter | 0.1.0 | MIT |
 | xmp-writer | 0.3.3 | MIT OR Apache-2.0 |
+| xxhash-rust | 0.8.21 | BSL-1.0 |
 | yaml-rust | 0.4.5 | MIT/Apache-2.0 |
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
 | zbus | 5.19.0 | MIT |
 | zbus_macros | 5.19.0 | MIT |
 | zbus_names | 4.3.4 | MIT |
-| zcheapstr | 1.1.0 | MIT |
+| zcheapstr | 1.4.0 | MIT |
 | zerocopy | 0.8.62 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerocopy-derive | 0.8.62 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerofrom | 0.1.8 | Unicode-3.0 |
@@ -790,7 +801,7 @@ this file.
 | zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.23 | MIT |
 | zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib |
-| zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib |
+| zune-inflate | 0.2.55 | MIT OR Apache-2.0 OR Zlib |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 | zvariant | 5.15.0 | MIT |
 | zvariant_derive | 5.15.0 | MIT |
@@ -802,14 +813,14 @@ Packages included in the built interface.
 
 | Package | Version | Licence |
 | --- | --- | --- |
-| @tauri-apps/api | 2.10.1 | Apache-2.0 OR MIT |
-| @tauri-apps/plugin-clipboard-manager | 2.3.2 | MIT OR Apache-2.0 |
+| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT |
+| @tauri-apps/plugin-clipboard-manager | 2.5.0 | MIT OR Apache-2.0 |
 | @types/trusted-types | 1.0.6 | MIT |
-| daisyui | 5.5.19 | MIT |
-| marked | 18.0.9 | MIT |
-| material-symbols | 0.40.2 | Apache-2.0 |
+| daisyui | 5.8.3 | MIT |
+| marked | 18.4.2 | MIT |
+| material-symbols | 0.51.0 | Apache-2.0 |
 | monaco-editor | 0.53.0 | MIT |
-| tailwindcss | 4.2.1 | MIT |
+| tailwindcss | 4.3.5 | MIT |
 
 ## French dictionary licence
 

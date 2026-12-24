@@ -25,7 +25,7 @@ typst-kit = { version = "0.15", default-features = false, features = ["scan-font
 ureq = { version = "3.2.0", features = ["platform-verifier"] }
 zune-inflate = { version = "0.2", default-features = false, features = ["gzip", "std"] }
 tar = "0.4"
-dirs = "6"
+dirs = "7"
 
 # The Typst Universe index
 serde = { version = "1.0", features = ["derive"] }

@@ -12,9 +12,10 @@ const PROJECT_ID_MIGRATION_VERSION: i64 = 1;
 
 /// Lowercase hex SHA-256 of a byte string (the id format stored in `notes`).
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Id used by versions before the path normalization: the raw path string,
@@ -362,6 +363,15 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn project_ids_keep_their_stored_format() {
+        // Known SHA-256 of "abc": another format would orphan existing notes.
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]
