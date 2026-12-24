@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.11.0
 
 ### Highlights
 

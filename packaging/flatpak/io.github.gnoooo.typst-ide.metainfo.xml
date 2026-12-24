@@ -74,6 +74,21 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.11.0" date="2026-12-25">
+      <description>
+        <p>This release brings writing help to the editor: completion, spell checking, formatting and project-wide search.</p>
+        <ul>
+          <li>Completion and tooltips with documentation for Typst functions, symbols, fonts, project files, packages and labels.</li>
+          <li>Search and replace in all the files of the project, go to definition, a document outline and document formatting.</li>
+          <li>Spell checking in French and English.</li>
+          <li>Typst Universe packages can be searched and imported from the app.</li>
+          <li>New default dark theme and popular color schemes, applied as soon as their file is saved.</li>
+          <li>PDF export options (PDF/A, PDF/UA-1, page ranges) and export of the pages as SVG or PNG images.</li>
+          <li>Typst files can be opened from the file manager, and the fonts of the project folder are used without being installed.</li>
+          <li>Typst warnings are shown, and export errors name the file and line to fix.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.10.0" date="2026-12-10">
       <description>
         <p>This release lets you work on projects split into several files.</p>

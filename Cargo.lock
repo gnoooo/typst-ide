@@ -6314,7 +6314,7 @@ dependencies = [
 
 [[package]]
 name = "typst-ide-app"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "ashpd",
  "base64 0.22.1",
