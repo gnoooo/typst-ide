@@ -33,7 +33,7 @@ source=("${url}/archive/v${pkgver}.tar.gz" "typst-ide.desktop")
 
 # Verify against the SHA256SUMS published with the GitHub release.
 # The tarball sum must be recomputed after each new tag.
-sha256sums=('0408eedefe9aaa52d3188995e6455354073a4e5468159cde90ed43ea5f052110'
+sha256sums=('6bea877d6b621b189c0a99d774305f8715caab75db3b9eddc955e408e1773849'
             'a573be47547e1b93a90027cfa4f9cb6f7a4c0689ffe978d4464fc8f1ecaed5d9')
 
 build() {
