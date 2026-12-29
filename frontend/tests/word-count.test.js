@@ -27,6 +27,22 @@ describe('countWords', () => {
         expect(countWords(src).words).toBe(3);
     });
 
+    it('ignores rules spanning several lines, except their content blocks', () => {
+        expect(countWords('#set text(\n  font: "Arial (old",\n  size: 11pt,\n)\nTwo words').words).toBe(2);
+        expect(countWords('#show: t.with(\n  title: [My title :(],\n  author: "Jean Paul",\n)\nTwo words').words).toBe(4);
+        expect(countWords('#let a = [\n  #set text(red)\n  three more words\n]\nTwo words').words).toBe(5);
+    });
+
+    it('drops only the first line of a rule being typed', () => {
+        expect(countWords('#set text(\nTwo words').words).toBe(2);
+    });
+
+    it('does not take escaped signs for math, raw text or comments', () => {
+        expect(countWords('Costs 5\\$ and then 10\\$ more').words).toBe(6);
+        expect(countWords('A $x \\$ y$ B').words).toBe(2);
+        expect(countWords('one \\` two ` three').words).toBe(3);
+    });
+
     it('keeps the text of content blocks and drops the call arguments', () => {
         const src = '#emph[two words] #figure(image("a.png"), caption: [A nice caption])';
         expect(countWords(src).words).toBe(5);

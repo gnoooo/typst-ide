@@ -10,6 +10,7 @@ export function getParentDir(relPath) {
   return i === -1 ? "" : relPath.slice(0, i);
 }
 
-export function isSelfOrDescendant(dragPath, folderPath) {
-  return dragPath === folderPath || dragPath.startsWith(folderPath + "/");
+/** Whether `path` can move into `folder`: not itself, one of its subfolders, or where it already is. */
+export function canMoveInto(path, folder) {
+  return folder !== path && !folder.startsWith(path + "/") && folder !== getParentDir(path);
 }

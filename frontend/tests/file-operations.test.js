@@ -90,6 +90,16 @@ beforeEach(() => {
     showToast.mockClear();
 });
 
+describe('canMoveInto', () => {
+    it('allows parent folders, refuses the folder itself, its subfolders and the current one', async () => {
+        const { canMoveInto } = await import('../src/js/manage_files/utils.js');
+        const into = (path) => ['a', 'a/b', 'a/b/c', 'ab'].filter((folder) => canMoveInto(path, folder));
+        expect(into('a/b/x.png')).toEqual(['a', 'a/b/c', 'ab']);
+        expect(into('a/b')).toEqual(['ab']);
+        expect(into('a')).toEqual(['ab']);
+    });
+});
+
 describe('buildPathMapping', () => {
     it('maps a file, and every file of a folder', () => {
         files = [

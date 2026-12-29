@@ -308,8 +308,7 @@ export function showPrompt({ title, label, placeholder, defaultValue = '', valid
         }
 
         input?.addEventListener('keydown', e => {
-            if (e.key === 'Enter')  tryConfirm();
-            if (e.key === 'Escape') done(null);
+            if (e.key === 'Enter') tryConfirm();
         });
     });
 }
@@ -379,8 +378,7 @@ export function showSelect({ title, label, optionsdata, validate }) {
     }
 
     input?.addEventListener('keydown', e => {
-      if (e.key === 'Enter')  tryConfirm();
-      if (e.key === 'Escape') done(null);
+      if (e.key === 'Enter') tryConfirm();
     });
   });
 }

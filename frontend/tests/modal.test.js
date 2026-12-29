@@ -48,6 +48,22 @@ describe('modal.js Escape / stack behaviour', () => {
     expect(overlays()[1].classList.contains('ide-modal-overlay--visible')).toBe(false);
   });
 
+  it('Escape in a prompt or a select keeps the modal below open', async () => {
+    setupDom();
+    const { openModal, showPrompt, showSelect } = await importModal();
+    let belowClosed = false;
+    openModal({ title: 'bottom', onClose: () => { belowClosed = true; } });
+    for (const ask of [
+      () => showPrompt({ title: 'rename', label: '', placeholder: '' }),
+      () => showSelect({ title: 'pick', label: '', optionsdata: { A: false } }),
+    ]) {
+      const answer = ask();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(await answer).toBeNull();
+      expect(belowClosed).toBe(false);
+    }
+  });
+
   it('closeTopModal closes only the top-most modal', async () => {
     setupDom();
     const { openModal, closeTopModal } = await importModal();

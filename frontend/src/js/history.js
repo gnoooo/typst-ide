@@ -11,6 +11,9 @@ import { showToast } from './toast.js';
 import { openProjectFromPath } from './project.js';
 import { resetWorkspace } from './workspace.js';
 
+/** Date of a SQLite `CURRENT_TIMESTAMP` (UTC, written without a time zone). */
+const fromSqlite = (timestamp) => new Date(`${String(timestamp).replace(' ', 'T')}Z`);
+
 let _historyEntries = [];
 let _historyContainer = null;
 
@@ -165,13 +168,13 @@ async function createHistoryEntry() {
             { label: t('modal.cancel'),    primary: false, onClick: (c) => c() },
             { label: t('modal.add'), primary: true,  onClick: async (c) => {
                 const rawPath = input.value.trim();
-                if (!rawPath) return false;
+                if (!rawPath) return;
 
                 const path = rawPath.replace(/[\\/]+$/, '');
                 const name = path.split(/[/\\]/).pop();
                 if (!name || !path) {
                     showToast("error", t('history.invalid_path'));
-                    return false;
+                    return;
                 }
 
                 try {
@@ -179,13 +182,14 @@ async function createHistoryEntry() {
                     if (inserted) {
                         showToast("success", t('history.added'));
                         c();
-                        return true;
+                        closeHistory();
+                        openHistory();
+                        return;
                     }
                     showToast("error", t('history.exists'));
                 } catch (err) {
                     showToast("error", t('history.add_error', { error: err }));
                 }
-                return false;
             }}
         ],
     });
@@ -289,7 +293,7 @@ async function editHistoryEntry(entry) {
 
 async function viewHistoryEntry(entry) {
     const locale = getLang() === 'fr' ? 'fr-FR' : 'en-US'
-    const createdAt = new Date(entry.created_at);
+    const createdAt = fromSqlite(entry.created_at);
     const createdAtDate = createdAt.toLocaleDateString(locale, {
         day: 'numeric',
         month: 'long',
@@ -299,7 +303,7 @@ async function viewHistoryEntry(entry) {
         hour: '2-digit',
         minute: '2-digit',
     });
-    const updatedAt = new Date(entry.updated_at);
+    const updatedAt = fromSqlite(entry.updated_at);
     const updatedAtDate = updatedAt.toLocaleDateString(locale, {
         day: 'numeric',
         month: 'long',
@@ -447,11 +451,7 @@ export async function openHistory() {
         width: window.innerWidth < 1000 ? '75%' : '50%',
         buttons: [
             { label: t('modal.close_all'), primary: true, onClick: (close, closeAll) => closeAll() },
-            { label: t('history.add_title'), primary: false, onClick: async (c) => {
-                // Close this modal only when an entry was actually added,
-                // not when the picker dialog is cancelled
-                if (await createHistoryEntry()) c();
-            }},
+            { label: t('history.add_title'), primary: false, onClick: () => createHistoryEntry() },
         ],
     });
 }

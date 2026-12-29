@@ -66,7 +66,7 @@ export const STRUCT_ELEMENTS = [
                 <option value="pt" selected>pt</option>
                 <option value="mm">mm</option>
                 <option value="cm">cm</option>
-                <option value="inches">inches</option>
+                <option value="in">in</option>
                 <option value="%">%</option>
               </select>
             </div>
@@ -216,7 +216,7 @@ export const STRUCT_ELEMENTS = [
               <option value="pt" selected>pt</option>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
-              <option value="inches">inches</option>
+              <option value="in">in</option>
               <option value="%">%</option>
             </select>
           </div>
@@ -340,7 +340,7 @@ export const STRUCT_ELEMENTS = [
                 <option value="pt" selected>pt</option>
                 <option value="mm">mm</option>
                 <option value="cm">cm</option>
-                <option value="inches">inches</option>
+                <option value="in">in</option>
                 <option value="%">%</option>
               </select>
               <span class="material-symbols-outlined" style="font-size:1rem;">close</span>
@@ -358,7 +358,7 @@ export const STRUCT_ELEMENTS = [
                 <option value="pt" selected>pt</option>
                 <option value="mm">mm</option>
                 <option value="cm">cm</option>
-                <option value="inches">inches</option>
+                <option value="in">in</option>
                 <option value="%">%</option>
               </select>
             </div>
@@ -384,7 +384,7 @@ export const STRUCT_ELEMENTS = [
                 <option value="pt" selected>pt</option>
                 <option value="mm">mm</option>
                 <option value="cm">cm</option>
-                <option value="inches">inches</option>
+                <option value="in">in</option>
                 <option value="%">%</option>
               </select>
             </div>
@@ -410,7 +410,7 @@ export const STRUCT_ELEMENTS = [
               <option value="pt" selected>pt</option>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
-              <option value="inches">inches</option>
+              <option value="in">in</option>
             </select>
             <input
               id="structures-rect-input-bordercolor"
@@ -440,7 +440,7 @@ export const STRUCT_ELEMENTS = [
               <option value="pt" selected>pt</option>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
-              <option value="inches">inches</option>
+              <option value="in">in</option>
               <option value="%">%</option>
             </select>
             <div class="flex-1 text-right min-w-0">

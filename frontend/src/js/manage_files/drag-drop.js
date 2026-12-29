@@ -1,4 +1,4 @@
-import { getParentDir, isSelfOrDescendant } from "./utils.js";
+import { canMoveInto, getParentDir } from "./utils.js";
 import { handleMove } from "./operations.js";
 
 const EDGE_SCROLL = 90;
@@ -33,7 +33,7 @@ export function setupFolderDrop(row, folderRelPath, container) {
   row.addEventListener("dragover", (e) => {
     e.preventDefault();
     updateAutoScroll(container, e.clientY);
-    if (_dragRelativePath && !isSelfOrDescendant(_dragRelativePath, folderRelPath)) {
+    if (_dragRelativePath && canMoveInto(_dragRelativePath, folderRelPath)) {
       row.classList.add("is-drop-target");
     }
   });
@@ -43,7 +43,7 @@ export function setupFolderDrop(row, folderRelPath, container) {
     e.stopPropagation();
     row.classList.remove("is-drop-target");
     const rel = readDropData(e) || _dragRelativePath;
-    if (rel && !isSelfOrDescendant(rel, folderRelPath)) {
+    if (rel && canMoveInto(rel, folderRelPath)) {
       handleMove(rel, folderRelPath, container);
     }
   });
@@ -54,7 +54,7 @@ export function setupFileDrop(row, fileRelPath, container) {
   row.addEventListener("dragover", (e) => {
     e.preventDefault();
     updateAutoScroll(container, e.clientY);
-    if (_dragRelativePath && _dragRelativePath !== fileRelPath && parentDir) {
+    if (_dragRelativePath && parentDir && canMoveInto(_dragRelativePath, parentDir)) {
       row.classList.add("is-drop-target");
     }
   });
@@ -64,7 +64,7 @@ export function setupFileDrop(row, fileRelPath, container) {
     e.stopPropagation();
     row.classList.remove("is-drop-target");
     const rel = readDropData(e) || _dragRelativePath;
-    if (rel && parentDir) {
+    if (rel && parentDir && canMoveInto(rel, parentDir)) {
       handleMove(rel, parentDir, container);
     }
   });

@@ -22,26 +22,46 @@ const DEBOUNCE_MS = 300;
  */
 export function proseOf(src) {
     let s = String(src ?? '');
-    // Raw blocks and inline raw: code samples are not prose.
-    s = s.replace(/```[\s\S]*?```/g, ' ');
-    s = s.replace(/`[^`\n]*`/g, ' ');
-    // Comments. `//` preceded by `:` is a URL (https://), not a comment.
-    s = s.replace(/\/\*[\s\S]*?\*\//g, ' ');
-    s = s.replace(/(^|[^:])\/\/[^\n]*/g, '$1');
-    // Math.
-    s = s.replace(/\$[^$]*\$/g, ' ');
-    // Code lines: set/show/let/import/include rules carry no prose.
-    s = s.replace(/^[ \t]*#(set|show|let|import|include)\b[^\n]*$/gm, ' ');
+    // In one pass, so that an escaped `\$` or a `//` in raw text opens nothing:
+    // escapes, raw blocks, inline raw, comments, math. `://` is a URL.
+    s = s.replace(
+        /\\.|```[\s\S]*?```|`[^`\n]*`|:\/\/|\/\*[\s\S]*?\*\/|\/\/[^\n]*|\$(?:\\.|[^$\\])*\$/g,
+        (m) => (m === '://' ? m : ' '),
+    );
+    s = stripRules(s);
     // Function calls: drop the name and the parenthesized arguments, keep the
     // content of the trailing [...] blocks (and of [...] arguments inside).
     s = stripCodeCalls(s);
-    // Labels, references, escapes and markup signs.
+    // Labels, references and markup signs.
     s = s.replace(/<[\w:.-]+>/g, ' ');
     s = s.replace(/@[\w:.-]+/g, ' ');
-    s = s.replace(/\\./g, ' ');
     s = s.replace(/^[ \t]*(=+|[-+]|\/)[ \t]/gm, ' ');
     s = s.replace(/[*_[\]]/g, ' ');
     return s;
+}
+
+/**
+ * Removes set/show/let/import/include rules: a one-line rule carries no prose,
+ * a rule whose brackets span several lines only that of its content blocks.
+ */
+function stripRules(s) {
+    const rule = /^[ \t]*#(?:set|show|let|import|include)\b/gm;
+    let out = '';
+    let from = 0;
+    for (let m; (m = rule.exec(s)); ) {
+        let end = rule.lastIndex;
+        while (end < s.length && s[end] !== '\n') {
+            end = '([{'.includes(s[end]) ? matching(s, end) + 1 : skipString(s, end) + 1;
+        }
+        if (end > s.length) { // bracket never closed (being typed): that line only
+            end = s.indexOf('\n', m.index);
+            if (end === -1) end = s.length;
+        }
+        const code = s.slice(m.index, end);
+        out += s.slice(from, m.index) + (code.includes('\n') ? contentBlocksOf(code) : ' ');
+        from = rule.lastIndex = end;
+    }
+    return out + s.slice(from);
 }
 
 /**
@@ -58,7 +78,7 @@ function stripCodeCalls(s) {
             let j = i + 1;
             while (j < s.length && /[\p{L}\p{N}_.-]/u.test(s[j])) j++;
             if (s[j] === '(') {
-                const end = matching(s, j, '(', ')');
+                const end = matching(s, j);
                 out += ' ' + contentBlocksOf(s.slice(j + 1, end)) + ' ';
                 j = end + 1;
             }
@@ -78,14 +98,12 @@ function contentBlocksOf(args) {
     let i = 0;
     while (i < args.length) {
         if (args[i] === '[') {
-            const end = matching(args, i, '[', ']');
-            out += ' ' + stripCodeCalls(args.slice(i + 1, end)) + ' ';
+            const end = matching(args, i);
+            out += ' ' + stripCodeCalls(stripRules(args.slice(i + 1, end))) + ' ';
             i = end + 1;
         } else if (args[i] === '"') {
             // Strings in arguments are values (paths, keys), not prose.
-            let j = i + 1;
-            while (j < args.length && args[j] !== '"') j += args[j] === '\\' ? 2 : 1;
-            i = j + 1;
+            i = skipString(args, i) + 1;
         } else {
             i++;
         }
@@ -93,12 +111,29 @@ function contentBlocksOf(args) {
     return out;
 }
 
-/** Index of the bracket closing the one at `start` (end of text if none). */
-function matching(s, start, open, close) {
-    let depth = 0;
+/** Index of the quote closing the string at `i`, `i` when there is no string. */
+function skipString(s, i) {
+    if (s[i] !== '"') return i;
+    const end = s.indexOf('"', i + 1);
+    return end === -1 ? i : end;
+}
+
+const CLOSING = { '(': ')', '[': ']', '{': '}' };
+
+/**
+ * Index of the bracket closing the one at `start` (end of text if none).
+ * Inside `[...]` the text is prose: only square brackets count there.
+ */
+function matching(s, start) {
+    const open = [];
     for (let i = start; i < s.length; i++) {
-        if (s[i] === open) depth++;
-        else if (s[i] === close && --depth === 0) return i;
+        const prose = open.at(-1) === '[';
+        if (!prose) i = skipString(s, i);
+        if (s[i] === '[' || (!prose && (s[i] === '(' || s[i] === '{'))) open.push(s[i]);
+        else if (s[i] === CLOSING[open.at(-1)]) {
+            open.pop();
+            if (!open.length) return i;
+        }
     }
     return s.length;
 }

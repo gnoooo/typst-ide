@@ -8,7 +8,7 @@ import { renameOpenFiles, closeDeletedFiles } from "../workspace.js";
 import { getEditor } from "../editor.js";
 import { wireGet } from "./wire.js";
 import { getFiles, filterFiles, addExpanded, removeExpandedWithPrefix } from "./state.js";
-import { getParentDir, isSelfOrDescendant, isMainSourceFile } from "./utils.js";
+import { canMoveInto, getParentDir, isMainSourceFile } from "./utils.js";
 import { isUserCancelled } from "../utils/error-codes.js";
 
 async function refreshTree(container) {
@@ -285,7 +285,7 @@ export async function handleReveal(relPath) {
 }
 
 export async function handleMoveTo(relPath, container) {
-  const folders = getFiles().filter(f => f.is_dir && !isSelfOrDescendant(f.relative_path, relPath) && !isSelfOrDescendant(relPath, f.relative_path));
+  const folders = getFiles().filter(f => f.is_dir && canMoveInto(relPath, f.relative_path));
 
   const select = document.createElement("select");
   select.className = "ide-modal-input";
