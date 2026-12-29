@@ -34,8 +34,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/gnoooo/typst-ide.git
-        tag: v1.11.0
-        commit: d688fb233b3cc8667bcb875286e99b234eee79c0
+        tag: v1.11.1
+        commit: bace25e5e107b2d3452dd5acd4ef0feaed47aef6
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
