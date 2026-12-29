@@ -1,5 +1,28 @@
 # Release Notes
 
+## v1.11.1
+
+### Lost text
+
+- **New project in an existing folder** : a folder that already has a `main.typ` is refused, with a message pointing to **Open project**. The editor opened empty and the first keystroke replaced the file.
+- **Reload from disk** : the text you chose to discard no longer comes back over the external version when switching files or closing the window.
+- **New project from a draft** : what was typed without a project becomes the `main.typ` of the new project instead of being erased. Nothing is created when the draft cannot be saved.
+
+### Fixes
+
+- **Completion** : the suggestions no longer open on every word of plain text. They still open in code, after `#` for example, and with `Ctrl+Space` (#14).
+- **File manager** : a file or folder can be moved to a parent folder, with **Move to…** or by dragging it.
+- **Renamed files** : a new file with the old name of a renamed open file can be opened again.
+- **Structures** : the table, grid and rectangle dialogs insert `in` instead of `inches`, which Typst does not know.
+- **Dialogs** : `Escape` in a text prompt closes only that prompt, not the window below it.
+- **History** : dates are shown in local time instead of UTC, and an added project appears in the list at once.
+- **Word count** : `#set` and `#show` rules written on several lines are no longer counted as text, and the text between two escaped `\$` is.
+- **Save state** : the unsaved mark goes off after a reload from disk or a replace in the whole project.
+
+### Notes
+
+- **Dependencies** : `zbus` updated to 5.19.2 for the security advisory RUSTSEC-2026-0724 (a malformed D-Bus message could cut the app off from D-Bus).
+
 ## v1.11.0
 
 ### Highlights

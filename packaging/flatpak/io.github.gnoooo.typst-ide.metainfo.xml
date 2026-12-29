@@ -74,6 +74,19 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.11.1" date="2026-12-29">
+      <description>
+        <p>This release fixes three cases of lost text and several smaller problems.</p>
+        <ul>
+          <li>A new project can no longer replace the main file of an existing folder.</li>
+          <li>Text discarded with "Reload from disk" no longer comes back over the external version.</li>
+          <li>A draft typed without a project is moved into the new project instead of being erased.</li>
+          <li>Completion no longer opens on every word of plain text.</li>
+          <li>Files can be moved to a parent folder, and a new file can take the old name of a renamed one.</li>
+          <li>Fixed the inch unit in the structure dialogs, the history dates, the word count and the unsaved mark.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.11.0" date="2026-12-25">
       <description>
         <p>This release brings writing help to the editor: completion, spell checking, formatting and project-wide search.</p>
