@@ -786,8 +786,8 @@ this file.
 | yaml-rust | 0.4.5 | MIT/Apache-2.0 |
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
-| zbus | 5.19.0 | MIT |
-| zbus_macros | 5.19.0 | MIT |
+| zbus | 5.19.2 | MIT |
+| zbus_macros | 5.19.2 | MIT |
 | zbus_names | 4.3.4 | MIT |
 | zcheapstr | 1.4.0 | MIT |
 | zerocopy | 0.8.62 | BSD-2-Clause OR Apache-2.0 OR MIT |
@@ -803,9 +803,9 @@ this file.
 | zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib |
 | zune-inflate | 0.2.55 | MIT OR Apache-2.0 OR Zlib |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
-| zvariant | 5.15.0 | MIT |
+| zvariant | 5.15.2 | MIT |
 | zvariant_derive | 5.15.0 | MIT |
-| zvariant_utils | 4.2.0 | MIT |
+| zvariant_utils | 4.2.1 | MIT |
 
 ## JavaScript packages
 
