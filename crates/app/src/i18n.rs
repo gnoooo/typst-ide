@@ -174,6 +174,7 @@ pub const USED_KEYS: &[&str] = &[
     // project
     "backend.project.no_typ_file",
     "backend.project.typ_file_missing",
+    "backend.project.exists",
     // formatting
     "backend.format.syntax_error",
     "backend.format.failed",

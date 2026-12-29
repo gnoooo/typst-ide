@@ -524,6 +524,7 @@
   "backend.project.no_typ_file": "No .typ file found in this folder.",
   "backend.format.syntax_error": "The file has syntax errors (underlined in red). Fix them, then format again.",
   "backend.format.failed": "The formatter could not format this file.",
+  "backend.project.exists": "\"{name}\" already contains a main.typ. Use \"Open project\" instead.",
   "backend.project.typ_file_missing": "\"{name}\" is not a .typ file of this folder.",
 
   "backend.dialog.select_folder": "Select a folder",

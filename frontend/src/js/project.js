@@ -156,6 +156,7 @@ export function setSaveConflictGuard(fn) {
  */
 export function scheduleAutosave(contentOrGetter, relPath = null) {
     if (_autosaveSuppressed) return;
+    notifySaveIndicator(true);
     if (pendingSave && _pendingPath !== relPath) {
         clearTimeout(saveTimer);
         const previous = _pendingContentGetter?.();
@@ -407,6 +408,17 @@ export function notifySaveIndicator(unsaved) {
 // ## Internal: load a project into the app ########################
 
 /**
+ * Flushes the pending autosave before a project switch. A failed scratch-draft
+ * save is silent while typing (no toast), so say why the switch is refused
+ * instead of doing nothing visible.
+ */
+async function flushBeforeSwitch() {
+    if (await flushPendingSave()) return true;
+    if (!currentProject && !_blockedByConflict) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
+    return false;
+}
+
+/**
  * @param {{ name, path, typ_file, content }} info
  * @param {(content: string) => void} setEditorContent
  * @returns {Promise<boolean>} whether the project was actually switched
@@ -418,12 +430,7 @@ async function loadProject(info, setEditorContent) {
     // while the old project still has unwritten content, otherwise the editor
     // would be swapped and the edits lost. `flushSave` already reported the
     // error and kept the content pending for the next retry.
-    // A failed scratch-draft save is silent while typing (no toast), so say
-    // why the switch was refused instead of doing nothing visible.
-    if (!(await flushPendingSave())) {
-        if (!currentProject && !_blockedByConflict) showToast('error', t('project.save_error', { error: _lastSaveError ?? '' }));
-        return false;
-    }
+    if (!(await flushBeforeSwitch())) return false;
     // Anchor the new project only now: the backend allows writes only inside
     // the anchored root, so switching it before the flush above would make the
     // pending save of the OLD project fail. `activate_project` re-validates
@@ -471,9 +478,10 @@ function validateName(v) {
 /**
  * Create a new project: ask for a name, pick a folder, create dir + main.typ
  * @param {(content: string) => void} setEditorContent
- * @param {string} content
+ * @param {string|null} [content] - Content of main.typ. By default the scratch
+ *   draft when no project is open (loading a project empties the draft).
  */
-export async function createNewProject(setEditorContent, content = '') {
+export async function createNewProject(setEditorContent, content = null) {
     const name = await showPrompt({
         title: t('project.new_title'),
         label: t('project.name_label'),
@@ -484,6 +492,10 @@ export async function createNewProject(setEditorContent, content = '') {
 
     const basePath = await invoke('open_folder_dialog');
     if (!basePath) return;
+
+    // Before anything is created: a refused switch must not leave a project behind.
+    if (!(await flushBeforeSwitch())) return;
+    content ??= (currentProject ? null : await readDraft()) ?? '';
 
     try {
         const projectPath = await invoke('create_project', { name, basePath, content });

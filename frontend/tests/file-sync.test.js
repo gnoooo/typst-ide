@@ -27,10 +27,11 @@ vi.mock('../src/js/workspace.js', () => ({
     getActivePath: () => 'main.typ',
     getSavedHash: () => null,
     onActiveFileChange: vi.fn(),
-    setActiveSavedHash: vi.fn(),
 }));
 vi.mock('../src/js/project.js', () => ({
+    discardPendingSave: vi.fn(),
     getCurrentProject: () => project,
+    notifyFileWritten: vi.fn(),
     isSaveInFlight: () => saveInFlight,
     notifySaveIndicator: vi.fn(),
     onProjectChange: vi.fn(),

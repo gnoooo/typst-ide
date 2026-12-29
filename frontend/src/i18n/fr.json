@@ -525,6 +525,7 @@
   "backend.project.no_typ_file": "Aucun fichier .typ trouvé dans ce dossier.",
   "backend.format.syntax_error": "Le fichier contient des erreurs de syntaxe (soulignées en rouge). Corrigez-les, puis formatez à nouveau.",
   "backend.format.failed": "Le formateur n'a pas pu formater ce fichier.",
+  "backend.project.exists": "« {name} » contient déjà un main.typ. Utilisez « Ouvrir un projet ».",
   "backend.project.typ_file_missing": "\"{name}\" n'est pas un fichier .typ de ce dossier.",
 
   "backend.dialog.select_folder": "Sélectionner un dossier",

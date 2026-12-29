@@ -370,6 +370,27 @@ describe('rename while typing', () => {
     });
 });
 
+describe('a new file with the old name of a renamed one', () => {
+    it('gets its own model URI, both URIs lead to their file', async () => {
+        const { ws, editor } = await setup();
+        await ws.openFile('chapters/intro.typ');
+        const renamedUri = editor.getModel().uri;
+        disk['chapters/start.typ'] = disk['chapters/intro.typ'];
+        disk['chapters/intro.typ'] = 'New intro';
+        ws.renameOpenFiles({ 'chapters/intro.typ': 'chapters/start.typ' });
+
+        // Monaco throws when a model with the same URI exists.
+        expect(ws.fileUri('chapters/intro.typ')).not.toEqual(renamedUri);
+        expect(await ws.openFile('chapters/intro.typ')).toBe(true);
+        expect(editor.getValue()).toBe('New intro');
+        const newUri = editor.getModel().uri;
+        expect(ws.fileUri('chapters/intro.typ')).toBe(newUri);
+        expect(ws.fileUri('chapters/start.typ')).toBe(renamedUri);
+        expect(ws.pathOfUri(newUri)).toBe('chapters/intro.typ');
+        expect(ws.pathOfUri(renamedUri)).toBe('chapters/start.typ');
+    });
+});
+
 describe('definition targets', () => {
     it('gives each project file a model URI, and the URI back its path', async () => {
         const { ws, editor } = await setup();

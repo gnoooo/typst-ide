@@ -332,12 +332,7 @@ pub async fn create_project(
     let base = std::path::PathBuf::from(&base_path);
     ensure_project_dir_allowed(&app, &base)?;
     let project_path = base.join(&name);
-    std::fs::create_dir_all(&project_path).map_err(|e| e.to_string())?;
-    let typ_path = project_path.join("main.typ");
-    if !typ_path.exists() {
-        typst_ide_core::fs::write_atomic(&typ_path, content.as_deref().unwrap_or("").as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
+    write_new_project(&project_path, content.as_deref().unwrap_or(""))?;
     // Add an entry to the history database
     {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
@@ -348,6 +343,20 @@ pub async fn create_project(
     }
 
     Ok(project_path.to_string_lossy().into_owned())
+}
+
+/// Creates the folder `dir` with `content` as its `main.typ`.
+///
+/// A folder that already has a `main.typ` is refused: the editor would show
+/// `content` for that file, and the first autosave would overwrite it.
+fn write_new_project(dir: &Path, content: &str) -> Result<(), String> {
+    let typ_path = dir.join("main.typ");
+    if std::fs::symlink_metadata(&typ_path).is_ok() {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        return Err(i18n::tf("backend.project.exists", &[("name", &name)]));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    typst_ide_core::fs::write_atomic(&typ_path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -662,6 +671,18 @@ mod tests {
     }
     use super::FileEntry;
     use tauri::Manager;
+
+    #[test]
+    fn a_new_project_never_takes_over_an_existing_main_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("thesis");
+        super::write_new_project(&project, "draft").unwrap();
+        let main = project.join("main.typ");
+        assert_eq!(std::fs::read_to_string(&main).unwrap(), "draft");
+
+        assert!(super::write_new_project(&project, "").is_err());
+        assert_eq!(std::fs::read_to_string(&main).unwrap(), "draft");
+    }
 
     /// Mock app carrying the FS anchors used by the sandbox tests below.
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {

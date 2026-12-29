@@ -155,12 +155,6 @@ export function getSavedHash(relPath) {
     return _files.get(relPath)?.savedHash ?? null;
 }
 
-/** Records that the disk now holds `hash` for the active file. */
-export function setActiveSavedHash(hash) {
-    const entry = _files.get(_activePath);
-    if (entry) entry.savedHash = hash;
-}
-
 /** Whether `relPath` has content the autosave has not written yet. */
 export function isDirty(relPath) {
     const entry = _files.get(relPath);
@@ -213,15 +207,30 @@ export function getExportSources() {
     return { source: getMainContent(), mainPath, active };
 }
 
-/** Model URI of the project file `relPath`, whether its model exists yet or not. */
+const sameUri = (a, b) => a.scheme === b.scheme && a.path === b.path && (a.query || '') === (b.query || '');
+
+/**
+ * Model URI of the project file `relPath`, whether its model exists yet or not.
+ * A renamed file keeps the URI of its model (and its undo history): a new file
+ * with the old name then gets a numbered URI, Monaco refuses duplicates.
+ */
 export function fileUri(relPath) {
-    return monaco.Uri.from({ scheme: 'typst-project', path: `/${_generation}/${normalizePath(relPath)}` });
+    const path = normalizePath(relPath);
+    const open = _files.get(path);
+    if (open) return open.model.uri;
+    const taken = (uri) => [..._files.values()].some(({ model }) => sameUri(model.uri, uri));
+    const parts = { scheme: 'typst-project', path: `/${_generation}/${path}` };
+    let uri = monaco.Uri.from(parts);
+    for (let n = 1; taken(uri); n++) uri = monaco.Uri.from({ ...parts, query: String(n) });
+    return uri;
 }
 
 /** Project-relative path of a `fileUri` of the current project, else null. */
 export function pathOfUri(uri) {
+    if (!uri) return null;
+    for (const [path, { model }] of _files) if (sameUri(model.uri, uri)) return path;
     const prefix = `/${_generation}/`;
-    if (uri?.scheme !== 'typst-project' || !uri.path.startsWith(prefix)) return null;
+    if (uri.scheme !== 'typst-project' || !uri.path.startsWith(prefix)) return null;
     return uri.path.slice(prefix.length) || null;
 }
 
@@ -374,15 +383,16 @@ export function applyDiskContent(relPath, content) {
     const entry = _files.get(path);
     if (!entry) return;
     const { model } = entry;
-    entry.savedHash = hashText(content);
-    // The external change detection compares the disk with this hash.
-    notifyFileWritten(path, entry.savedHash);
-    if (model.getValue() === content) return;
-    withoutAutosave(() => {
-        model.pushStackElement();
-        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: content }], () => null);
-        model.pushStackElement();
-    });
+    if (model.getValue() !== content) {
+        withoutAutosave(() => {
+            model.pushStackElement();
+            model.pushEditOperations([], [{ range: model.getFullModelRange(), text: content }], () => null);
+            model.pushStackElement();
+        });
+    }
+    // After the edit, which shows the file as unsaved. Also updates `savedHash`
+    // and the hash the external change detection compares the disk with.
+    notifyFileWritten(path, hashText(content));
 }
 
 /** Project-relative paths of the files open in the editor. */

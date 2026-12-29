@@ -21,8 +21,10 @@ import { showConfirm } from './modal.js';
 import { showToast } from './toast.js';
 import { getEditor } from './editor.js';
 import {
+    discardPendingSave,
     getCurrentProject,
     isSaveInFlight,
+    notifyFileWritten,
     notifySaveIndicator,
     onProjectChange,
     onSaved,
@@ -35,7 +37,6 @@ import {
     getActivePath,
     getSavedHash,
     onActiveFileChange,
-    setActiveSavedHash,
 } from './workspace.js';
 
 const { invoke } = window.__TAURI__.core;
@@ -152,6 +153,7 @@ async function _checkFileSync() {
 /** Save the editor content to disk, overwriting external changes */
 async function handleSave() {
     const path = currentFilePath();
+    const relPath = getActivePath();
     const editor = getEditor();
     if (!path || !editor) return;
 
@@ -167,9 +169,14 @@ async function handleSave() {
     }
 
     try {
-        _lastSavedHash = await invoke('save_file', { path, content: editor.getValue() });
-        setActiveSavedHash(_lastSavedHash);
-        notifySaveIndicator(false);
+        const content = editor.getValue();
+        const hash = await invoke('save_file', { path, content });
+        notifyFileWritten(relPath, hash);
+        // Content typed during the write stays pending.
+        if (editor.getValue() === content) {
+            discardPendingSave(relPath);
+            notifySaveIndicator(false);
+        }
         showToast('success', t('filesync.saved'));
     } catch (err) {
         showToast('error', t('filesync.save_error', { error: err }));
@@ -181,6 +188,7 @@ async function handleSave() {
 /** Reload the editor from disk, discarding local unsaved changes */
 async function handleReload() {
     const path = currentFilePath();
+    const relPath = getActivePath();
     const editor = getEditor();
     if (!path || !editor) return;
 
@@ -197,9 +205,11 @@ async function handleReload() {
 
     try {
         const content = await invoke('read_file', { path });
+        // The autosave held back by the conflict would write the discarded
+        // text over the external version.
+        discardPendingSave(relPath);
         withoutAutosave(() => editor.setValue(content));
-        _lastSavedHash = hashText(content);
-        setActiveSavedHash(_lastSavedHash);
+        notifyFileWritten(relPath, hashText(content));
         _lastStat = null;
         showToast('success', t('filesync.reloaded'));
     } catch (err) {

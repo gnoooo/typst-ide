@@ -74,6 +74,44 @@ describe('project-less draft persistence', () => {
         expect(draftCalls).toHaveLength(1); // only the emptying write, never the project typing
     });
 
+    it('createNewProject moves the draft into the new project', async () => {
+        vi.doMock('../src/js/modal.js', () => ({ showPrompt: async () => 'essay' }));
+        const project = await freshProject();
+        let draft = 'typed before';
+        invoke.mockImplementation(async (cmd, args) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'create_project') return '/parent/essay';
+            if (cmd === 'read_file' && args.path === DRAFT_PATH) return draft;
+            if (cmd === 'save_file' && args.path === DRAFT_PATH) draft = args.content;
+            return undefined;
+        });
+        project.scheduleAutosave(() => 'scratch text'); // still debounced
+        const editor = vi.fn();
+        await project.createNewProject(editor);
+        expect(invoke).toHaveBeenCalledWith('create_project', { name: 'essay', basePath: '/parent', content: 'scratch text' });
+        expect(editor).toHaveBeenCalledWith('scratch text');
+
+        // From an open project, the new one starts empty.
+        await project.createNewProject(editor);
+        expect(invoke).toHaveBeenLastCalledWith('activate_project', { dirPath: '/parent/essay' });
+        expect(editor).toHaveBeenLastCalledWith('');
+        vi.doUnmock('../src/js/modal.js');
+    });
+
+    it('createNewProject creates nothing when the draft cannot be saved', async () => {
+        vi.doMock('../src/js/modal.js', () => ({ showPrompt: async () => 'essay' }));
+        const project = await freshProject();
+        invoke.mockImplementation(async (cmd) => {
+            if (cmd === 'open_folder_dialog') return '/parent';
+            if (cmd === 'save_file') throw 'disk full';
+            return undefined;
+        });
+        project.scheduleAutosave(() => 'scratch text');
+        await project.createNewProject(vi.fn());
+        expect(invoke).not.toHaveBeenCalledWith('create_project', expect.anything());
+        vi.doUnmock('../src/js/modal.js');
+    });
+
     it('flushes the old project save BEFORE activating the new root, then swaps the editor', async () => {
         const project = await freshProject();
         const events = [];

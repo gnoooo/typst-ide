@@ -254,12 +254,11 @@ async function main() {
   });
 
   // ## Autosave ###################################################
-  // Only mark as unsaved on keystroke, defer getValue() until the debounce fires
+  // scheduleAutosave marks the file unsaved on keystroke, defer getValue() until the debounce fires
   // to avoid blocking the input pipeline with a full-buffer serialization
   // The file is captured now (with its model): a debounce that fires after
   // switching files still writes the content to the file it was typed in.
   editor.onDidChangeModelContent(() => {
-    notifySaveIndicator(true);
     const model = editor.getModel();
     scheduleAutosave(() => model.getValue(), getActivePath());
   });
