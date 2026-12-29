@@ -115,21 +115,23 @@ fn with_source<T>(
 
 /// Completions at the Monaco position `line:column` of the cursor file.
 /// `explicit` is true when the user asked for them (Ctrl+Space): Typst then
-/// also completes in places where it would stay quiet while typing, and the
-/// request waits for a running compile instead of giving up.
+/// also completes in places where it would stay quiet while typing, such as
+/// plain text. With `wait`, the request waits for a running compile instead of
+/// giving up.
 pub fn complete_at<'a>(
     root: Option<&str>,
     sources: impl Into<Sources<'a>>,
     line: u32,
     column: u32,
     explicit: bool,
+    wait: bool,
 ) -> Option<Completions> {
     with_source(
         root,
         sources.into(),
         line,
         column,
-        explicit,
+        wait,
         |world, document, source, offset| {
             let (from, completions) =
                 typst_ide::autocomplete(world, document, source, offset, explicit)?;
@@ -320,7 +322,7 @@ mod tests {
     fn completes_functions_and_parameters() {
         let _lock = super::super::preview_test_lock();
         let src = "#tex";
-        let result = complete_at(None, Sources::main_only(src), 1, 5, false)
+        let result = complete_at(None, Sources::main_only(src), 1, 5, false, false)
             .expect("completions after #tex");
         assert_eq!((result.line, result.column), (1, 2));
         let text = result
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(text.kind, "func");
 
         let src = "#text(fi)";
-        let result = complete_at(None, Sources::main_only(src), 1, 9, true).expect("params");
+        let result = complete_at(None, Sources::main_only(src), 1, 9, true, true).expect("params");
         assert!(
             result
                 .items
@@ -355,7 +357,7 @@ mod tests {
             main,
             active: None,
         };
-        let result = complete_at(Some(&root), sources, 1, column, true).expect("completions");
+        let result = complete_at(Some(&root), sources, 1, column, true, true).expect("completions");
         let labels = result.items.into_iter().map(|c| c.label).collect();
         (labels, result.incomplete)
     }
@@ -530,21 +532,38 @@ mod tests {
     }
 
     #[test]
-    fn requests_while_a_compile_runs_give_up_unless_explicit() {
+    fn plain_text_completes_only_on_request() {
+        let _lock = super::super::preview_test_lock();
+        let complete = |src: &str, explicit| {
+            let column = src.chars().count() as u32 + 1;
+            complete_at(None, Sources::main_only(src), 1, column, explicit, true)
+                .is_some_and(|c| !c.items.is_empty())
+        };
+        for src in ["Hello wor", "Fin.", "note:", "a (b", "= Tit", "- item"] {
+            assert!(!complete(src, false), "{src}");
+            assert!(complete(src, true), "{src}");
+        }
+        for src in ["#", "#tex", "#text(fi", "#set te", "$al"] {
+            assert!(complete(src, false), "{src}");
+        }
+    }
+
+    #[test]
+    fn requests_while_a_compile_runs_give_up_unless_they_wait() {
         let _lock = super::super::preview_test_lock();
         let busy = preview_world_cache()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let src = "#tex";
-        assert!(complete_at(None, Sources::main_only(src), 1, 5, false).is_none());
+        assert!(complete_at(None, Sources::main_only(src), 1, 5, false, false).is_none());
         assert!(hover_at(None, Sources::main_only("#text(red)[x]"), 1, 3).is_none());
-        // Ctrl+Space waits for the compile to end.
-        let explicit = std::thread::spawn(|| {
-            complete_at(None, Sources::main_only("#tex"), 1, 5, true).is_some()
+        // A typed word waits for the compile to end.
+        let waiting = std::thread::spawn(|| {
+            complete_at(None, Sources::main_only("#tex"), 1, 5, false, true).is_some()
         });
         std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!explicit.is_finished());
+        assert!(!waiting.is_finished());
         drop(busy);
-        assert!(explicit.join().unwrap());
+        assert!(waiting.join().unwrap());
     }
 }

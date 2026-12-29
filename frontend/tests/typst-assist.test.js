@@ -100,7 +100,9 @@ describe('registerTypstAssist', () => {
     };
     const openAt = vi.fn(async () => true);
     const onFormatError = vi.fn();
+    let trigger;
     registerTypstAssist({
+        editor: { getContribution: () => ({ model: { onDidTrigger: (fn) => { trigger = fn; } } }) },
         getSources: () => ({ source: 'x', mainPath: null, active: null }),
         getModel: () => model,
         uriOf: (path) => `uri:${path}`,
@@ -110,21 +112,29 @@ describe('registerTypstAssist', () => {
 
     beforeEach(() => { invoke.mockReset(); onFormatError.mockReset(); model.v = 1; model.text = 'x'; });
 
-    it('sends the sources, the cursor and whether the request was explicit', async () => {
+    it('sends the sources, the cursor and whether the user asked', async () => {
         invoke.mockResolvedValue({ line: 1, column: 1, items: [] });
+        trigger({ auto: false });
         await providers.complete.provideCompletionItems(model, { lineNumber: 2, column: 3 }, { triggerKind: 0 });
         expect(invoke).toHaveBeenCalledWith('complete', {
             source: 'x', mainPath: null, active: null,
-            cursor: { lineNumber: 2, column: 3 }, explicit: true,
+            cursor: { lineNumber: 2, column: 3 }, explicit: true, wait: true,
         });
+    });
+
+    it('is not explicit while typing, although Monaco says Invoke', async () => {
+        invoke.mockResolvedValue({ line: 1, column: 1, items: [] });
+        trigger({ auto: true });
+        await providers.complete.provideCompletionItems(model, { lineNumber: 1, column: 4 }, { triggerKind: 0 });
+        expect(invoke.mock.calls[0][1]).toMatchObject({ explicit: false, wait: true });
     });
 
     it('waits for the compile when an incomplete list asks again', async () => {
         invoke.mockResolvedValue({ line: 1, column: 1, items: [] });
         await providers.complete.provideCompletionItems(model, { lineNumber: 1, column: 4 }, { triggerKind: 2 });
-        expect(invoke.mock.calls[0][1].explicit).toBe(true);
+        expect(invoke.mock.calls[0][1].wait).toBe(true);
         await providers.complete.provideCompletionItems(model, { lineNumber: 1, column: 4 }, { triggerKind: 1 });
-        expect(invoke.mock.calls[1][1].explicit).toBe(false);
+        expect(invoke.mock.calls[1][1].wait).toBe(false);
     });
 
     it('drops results made stale by an edit and ignores other models', async () => {

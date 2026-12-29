@@ -292,6 +292,7 @@ async function main() {
   registerOutline();
   addOutlineAction(editor, 'menu.outline');
   registerTypstAssist({
+    editor,
     getSources: getCompileSources,
     getModel: () => editor.getModel(),
     uriOf: fileUri,

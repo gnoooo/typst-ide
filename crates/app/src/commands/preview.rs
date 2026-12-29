@@ -195,6 +195,7 @@ pub async fn complete<R: Runtime + 'static>(
     active: Option<ActiveFile>,
     cursor: CursorPos,
     explicit: bool,
+    wait: bool,
 ) -> Option<Completions> {
     let root = Some(compile_root(&app).to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
@@ -206,6 +207,7 @@ pub async fn complete<R: Runtime + 'static>(
                 cursor.line_number,
                 cursor.column,
                 explicit,
+                wait,
             )
         })
         .ok()

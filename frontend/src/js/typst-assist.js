@@ -96,6 +96,7 @@ let _registered = false;
 /**
  * Registers the providers for the `typst` language (once).
  * @param {object} opts
+ * @param {import('monaco-editor').editor.ICodeEditor} opts.editor The main editor
  * @param {() => object} opts.getSources Compile sources (`getCompileSources`)
  * @param {() => import('monaco-editor').editor.ITextModel|null} opts.getModel
  *   Model of the file in the editor: other models (diff views) get nothing.
@@ -106,7 +107,7 @@ let _registered = false;
  * @param {(message: string) => void} [opts.onFormatError]
  *   Says why the document was not formatted (syntax errors).
  */
-export function registerTypstAssist({ getSources, getModel, uriOf, openAt, onFormatError }) {
+export function registerTypstAssist({ editor, getSources, getModel, uriOf, openAt, onFormatError }) {
     if (_registered) return;
     _registered = true;
 
@@ -127,15 +128,23 @@ export function registerTypstAssist({ getSources, getModel, uriOf, openAt, onFor
         }
     };
 
+    // Monaco reports `Invoke` both for Ctrl+Space and for the list it opens
+    // by itself while a word is typed. Only its internal trigger event, sent
+    // right before the provider is called, tells them apart.
+    let requested = false;
+    editor.getContribution('editor.contrib.suggestController')?.model
+        ?.onDidTrigger(({ auto }) => { requested = !auto; });
+
     monaco.languages.registerCompletionItemProvider('typst', {
         triggerCharacters: TRIGGER_CHARACTERS,
         provideCompletionItems: async (model, position, context) => {
-            // A list already open that asks to be completed waits for a
-            // running compile like Ctrl+Space, instead of closing empty.
-            const { Invoke, TriggerForIncompleteCompletions } = monaco.languages.CompletionTriggerKind;
-            const explicit = context.triggerKind === Invoke
-                || context.triggerKind === TriggerForIncompleteCompletions;
-            const result = await request('complete', model, position, { explicit });
+            const result = await request('complete', model, position, {
+                // Typst then proposes something everywhere, plain text included.
+                explicit: requested,
+                // A word being typed, or a list already open that asks to be
+                // completed, waits for a running compile instead of closing empty.
+                wait: context.triggerKind !== monaco.languages.CompletionTriggerKind.TriggerCharacter,
+            });
             return toSuggestions(result, position);
         },
     });
